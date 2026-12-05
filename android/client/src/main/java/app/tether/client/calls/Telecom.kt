@@ -89,12 +89,19 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         else -> "other:" + h.componentName.packageName
     }
 
+    /** API 35+ lets an app inspect its own registered accounts without READ_PHONE_NUMBERS. */
+    @SuppressLint("MissingPermission")
+    fun ownPhoneAccount(h: PhoneAccountHandle): PhoneAccount? =
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            tm.registeredPhoneAccounts.firstOrNull { it.accountHandle == h }
+        } else tm.getPhoneAccount(h)
+
     @SuppressLint("MissingPermission")
     private fun accountDetails(h: PhoneAccountHandle): String {
-        val registered = inspect { tm.getPhoneAccount(h) != null }
-        val enabled = inspect { tm.getPhoneAccount(h)?.isEnabled }
+        val registered = inspect { ownPhoneAccount(h) != null }
+        val enabled = inspect { ownPhoneAccount(h)?.isEnabled }
         val capable = inspect { tm.callCapablePhoneAccounts.contains(h) }
-        val caps = inspect { tm.getPhoneAccount(h)?.capabilities?.let { Integer.toHexString(it) } }
+        val caps = inspect { ownPhoneAccount(h)?.capabilities?.let { Integer.toHexString(it) } }
         return "${handleLabel(h)} registered=$registered enabled=$enabled callCapable=$capable caps=$caps " +
             "incomingPermitted=${inspect { tm.isIncomingCallPermitted(h) }} outgoingPermitted=${inspect { tm.isOutgoingCallPermitted(h) }}"
     }
@@ -104,6 +111,7 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         "usePhoneApp=$usePhoneApp selfManagedOutgoing=$selfManagedOutgoing linkConnected=${app.link.isConnected}",
         "defaultOutgoingTel=${inspect { handleLabel(tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL)) }}",
         "callCapableAccounts=${inspect { tm.callCapablePhoneAccounts.joinToString { handleLabel(it) } }}",
+        "ownRegisteredAccounts=${if (android.os.Build.VERSION.SDK_INT >= 35) inspect { tm.registeredPhoneAccounts.joinToString { handleLabel(it.accountHandle) + ":enabled=" + it.isEnabled } } else "API < 35"}",
         "isInCall=${inspect { tm.isInCall }} phonePermission=${hasPhonePermissions()}"
     ) + (listOf(account) + registeredIds().sorted().map(::handleOf)).map(::accountDetails)
 
@@ -181,14 +189,21 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
      * list of accounts Android can call with (what the Phone app itself uses); without it, from the account's own flag.
      */
     @SuppressLint("MissingPermission")
-    private fun isOn(h: PhoneAccountHandle): Boolean = runCatching {
-        if (hasPhoneStatePermission()) tm.callCapablePhoneAccounts.contains(h) else tm.getPhoneAccount(h)?.isEnabled == true
-    }.getOrDefault(false)
+    private fun isOn(h: PhoneAccountHandle): Boolean {
+        // Prefer our own account's actual enabled flag on modern Android. Some OEMs omit enabled
+        // third-party providers from getCallCapablePhoneAccounts when queried by the provider app.
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching { ownPhoneAccount(h)?.isEnabled ?: false }.getOrNull()?.let { return it }
+        }
+        return runCatching {
+            if (hasPhoneStatePermission()) tm.callCapablePhoneAccounts.contains(h) else ownPhoneAccount(h)?.isEnabled == true
+        }.getOrDefault(false)
+    }
 
     /** The Phone-app accounts and whether each is on, for the Link tab (empty when the setting is off). */
     fun phoneAccounts(): List<Pair<String, Boolean>> = if (!usePhoneApp) emptyList() else registeredIds().sorted().map { id ->
         val h = handleOf(id)
-        (runCatching { tm.getPhoneAccount(h)?.label?.toString() }.getOrNull() ?: app.getString(R.string.app_name)) to isOn(h)
+        (runCatching { ownPhoneAccount(h)?.label?.toString() }.getOrNull() ?: app.getString(R.string.app_name)) to isOn(h)
     }
 
     /** The Phone-app accounts that are on, the one for [sub] first. Empty: calls use this app's own screen. */

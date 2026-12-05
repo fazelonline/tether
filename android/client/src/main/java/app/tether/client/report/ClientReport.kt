@@ -44,8 +44,10 @@ object ClientReport {
         s.kv("Notifications allowed", app.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
         s.kv("Battery optimisation off for Tether Client", app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName))
         val tm = app.getSystemService(TelecomManager::class.java)
-        val account = runCatching { tm.getPhoneAccount(app.telecom.account) }.getOrNull()
-        s.kv("Telecom phone account", if (account == null) "not registered" else "registered, ${if (account.isEnabled) "enabled" else "disabled"}")
+        val accountResult = runCatching { app.telecom.ownPhoneAccount(app.telecom.account) }
+        val account = accountResult.getOrNull()
+        s.kv("Telecom phone account", if (accountResult.isFailure) "unavailable (${accountResult.exceptionOrNull()?.javaClass?.simpleName})"
+            else if (account == null) "not registered" else "registered, ${if (account.isEnabled) "enabled" else "disabled"}")
         s.kv("Default phone app", runCatching { tm.defaultDialerPackage }.getOrNull())
         s.kv("Dialer role held by Tether Client", runCatching { app.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_DIALER) }.getOrNull())
 
