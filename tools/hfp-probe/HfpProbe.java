@@ -17,13 +17,71 @@ public final class HfpProbe {
     catch(InvocationTargetException e){ throw new Exception(n,e.getCause()); }
   }
   static String state(int n){return n==0?"DISCONNECTED":n==1?"CONNECTING":n==2?"CONNECTED":n==3?"DISCONNECTING":"UNKNOWN("+n+")";}
+  static final String HFP_COMPONENT="com.android.bluetooth/com.android.bluetooth.hfpclient.HfpClientConnectionService";
+  static String describeHandle(Object h)throws Exception{
+    if(h==null)return "none";
+    Object component=call(h,"getComponentName",NONE);
+    String id=(String)call(h,"getId",NONE);
+    String label=(String)call(component,"flattenToString",NONE);
+    // Mask device addresses and unrelated account identifiers in output.
+    return label+" idSuffix="+(id==null?"none":id.length()>5?id.substring(id.length()-5):"***");
+  }
+  static int account(Object ctx,Object target,boolean select)throws Exception{
+    String address=(String)call(target,"getAddress",NONE);
+    if(address==null || !address.matches("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}") ||
+        address.equals("02:00:00:00:00:00") || address.equals("00:00:00:00:00:00"))
+      throw new IllegalStateException("Invalid or masked Bluetooth address");
+    Class<?> handleClass=cls("android.telecom.PhoneAccountHandle");
+    Class<?> componentClass=cls("android.content.ComponentName");
+    Object component=stat(componentClass,"unflattenFromString",new Class<?>[]{String.class},HFP_COMPONENT);
+    Object handle=handleClass.getConstructor(componentClass,String.class).newInstance(component,address);
+    Object tm=call(ctx,"getSystemService",new Class<?>[]{String.class},"telecom");
+    if(tm==null)throw new IllegalStateException("Telecom service unavailable");
+    System.out.println("candidate="+describeHandle(handle));
+    boolean registered=false;
+    try{
+      List<?> handles=(List<?>)call(tm,"getAllPhoneAccountHandles",NONE);
+      for(Object h:handles)if(handle.equals(h))registered=true;
+      System.out.println("candidateInAllHandles="+registered);
+    }catch(Exception e){System.out.println("allHandles unavailable: "+e);}
+    try{
+      Object pa=call(tm,"getPhoneAccount",new Class<?>[]{handleClass},handle);
+      if(pa!=null){
+        registered=true;
+        System.out.println("account registered=true enabled="+call(pa,"isEnabled",NONE));
+      }else System.out.println("account lookup returned null");
+    }catch(Exception e){System.out.println("account lookup unavailable: "+e);}
+    try{
+      List<?> capable=(List<?>)call(tm,"getCallCapablePhoneAccounts",NONE);
+      boolean listed=capable!=null&&capable.contains(handle);
+      registered|=listed;
+      System.out.println("candidateCallCapable="+listed);
+    }catch(Exception e){System.out.println("callCapable unavailable: "+e);}
+    try{System.out.println("selectedBefore="+describeHandle(call(tm,"getUserSelectedOutgoingPhoneAccount",NONE)));}catch(Exception e){System.out.println("selectedBefore unavailable: "+e);}
+    if(!select)return 0;
+    if(!registered){
+      System.err.println("Cannot verify account through Telecom API; no selection changed.");
+      System.out.println("Local command (do not share device address): cmd telecom set-user-selected-outgoing-phone-account "+HFP_COMPONENT+" "+address+" 0");
+      return 4;
+    }
+    call(tm,"setUserSelectedOutgoingPhoneAccount",new Class<?>[]{handleClass},handle);
+    Thread.sleep(500);
+    Object actual=call(tm,"getUserSelectedOutgoingPhoneAccount",NONE);
+    System.out.println("selectedAfter="+describeHandle(actual));
+    boolean verified=handle.equals(actual);
+    System.out.println("selectionVerified="+verified);
+    try{Object effective=call(tm,"getDefaultOutgoingPhoneAccount",new Class<?>[]{String.class},"tel");
+      System.out.println("effectiveTel="+describeHandle(effective)+" matchesHfp="+handle.equals(effective));
+    }catch(Exception e){System.out.println("effectiveTel unavailable: "+e);}
+    return verified?0:4;
+  }
   public static void main(String[] args) {
     try { run(args); } catch(Throwable e){e.printStackTrace(); System.exit(5);}
   }
   static void run(String[] args) throws Exception {
     String action=args.length==0?"status":args[0];
-    if(args.length>1 || !Arrays.asList("status","connect","disconnect","disable").contains(action)){
-      System.err.println("Usage: HfpProbe [status|connect|disconnect|disable]"); System.exit(2);
+    if(args.length>1 || !Arrays.asList("status","connect","disconnect","disable","account","select","calls").contains(action)){
+      System.err.println("Usage: HfpProbe [status|connect|disconnect|disable|account|select|calls]"); System.exit(2);
     }
     int uid=(Integer)stat(cls("android.os.Process"),"myUid",NONE);
     if(uid!=2000){System.err.println("Requires shell UID 2000; got "+uid); System.exit(2);}
@@ -62,7 +120,7 @@ public final class HfpProbe {
       throw new IllegalStateException("Shell context attribution mismatch; no Bluetooth changes made.");
     Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
     Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
-    System.out.println("HFP Probe 0.4 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    System.out.println("HFP Probe 0.5 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
     // app_process is not a normal application launched from zygote; framework
     // initializers may not have supplied this process-local service registry.
     Class<?> init=cls("android.bluetooth.BluetoothFrameworkInitializer");
@@ -101,6 +159,7 @@ public final class HfpProbe {
     for(Object d:bonded)if(NAME.equals(call(d,"getName",NONE)))matches.add(d);
     if(matches.size()!=1){System.err.println("Expected exactly one paired "+NAME+"; found "+matches.size()+". No changes made.");System.exit(2);}
     Object target=matches.get(0);
+    final Object shellContext=ctx;
     CompletableFuture<Object> ready=new CompletableFuture<>();
     Object cb=Proxy.newProxyInstance(listener.getClassLoader(),new Class<?>[]{listener},(p,m,a)->{
       switch(m.getName()){
@@ -122,6 +181,21 @@ public final class HfpProbe {
         int policy=(Integer)call(hf,"getConnectionPolicy",sig,target);
         int before=(Integer)call(hf,"getConnectionState",sig,target);
         System.out.println("before policy="+policy+" state="+state(before));
+        if(action.equals("account") || action.equals("select")){
+          if(before!=2)throw new IllegalStateException("HFP not connected");
+          code=account(shellContext,target,action.equals("select"));
+          return;
+        }
+        if(action.equals("calls")){
+          if(before!=2)throw new IllegalStateException("HFP not connected");
+          List<?> calls=(List<?>)call(hf,"getCurrentCalls",sig,target);
+          System.out.println("calls count="+(calls==null?"unavailable":calls.size()));
+          if(calls!=null)for(Object c:calls){
+            System.out.println("call id="+call(c,"getId",NONE)+" state="+call(c,"getState",NONE));
+          }
+          System.out.println("audioState="+call(hf,"getAudioState",sig,target));
+          return;
+        }
         if(action.equals("connect") && before!=2){
           Object ok=call(hf,"setConnectionPolicy",new Class<?>[]{device,int.class},target,100);
           System.out.println("setPolicy(100)="+ok);
