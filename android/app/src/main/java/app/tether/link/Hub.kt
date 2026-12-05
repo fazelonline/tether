@@ -61,6 +61,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         const val PREF_NOTHING_CAPTURE = "nothing_capture"
         const val PREF_NOTHING_INJECT = "nothing_inject"
         const val PREF_NOTHING_KEEP_LOCAL = "nothing_keep_local_audio"
+        const val PREF_NOTHING_LOWER_VOLUME = "nothing_lower_host_volume"
         const val PREF_NOTHING_WAIT_ACTIVE = "nothing_wait_active"
         const val PREF_NOTHING_RETRY = "nothing_retry_capture"
         /** Debug flag (adb): validate send/dial/add without touching the radio or the provider. */
@@ -1027,6 +1028,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         @Volatile private var captureRetryUsed = false
         private var captureRetryEnabled = false
         private var profileKeepLocal = false
+        private var profileLowerVolume = false
         private var profileWaitActive = false
         private var restarts = 0
         /** What the helper was last told: the bridged call is active (the uplink flows only then). */
@@ -1517,10 +1519,11 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             captureRetryUsed = false
             captureRetryEnabled = profile && app.prefs.getBoolean(PREF_NOTHING_RETRY, true)
             profileKeepLocal = profile && app.prefs.getBoolean(PREF_NOTHING_KEEP_LOCAL, true)
+            profileLowerVolume = profile && app.prefs.getBoolean(PREF_NOTHING_LOWER_VOLUME, true)
             profileWaitActive = profile && app.prefs.getBoolean(PREF_NOTHING_WAIT_ACTIVE, true)
             val injection = if (profile) app.prefs.getString(PREF_NOTHING_INJECT, "policy_mix") ?: "policy_mix"
                 else app.prefs.getString("inject", "auto") ?: "auto"
-            if (profile) LinkLog.add("A142 experiment: capture=$captureChoice inject=$injection keepLocal=$profileKeepLocal waitActive=$profileWaitActive retry=$captureRetryEnabled")
+            if (profile) LinkLog.add("A142 experiment: capture=$captureChoice inject=$injection keepLocal=$profileKeepLocal lowerVolume=$profileLowerVolume waitActive=$profileWaitActive retry=$captureRetryEnabled")
             quietLocalEarpiece(true) // before the helper starts, so the saved level is the user's
             startHelper(k.rate, injection)
             c.sendUrgent(startMessage(k))
@@ -1636,7 +1639,13 @@ class Hub(private val app: TetherApp) : ConnectionListener {
          * level set at the call's start did not always hold. The far end heard itself through the open microphone.
          */
         private fun quietLocalEarpiece(on: Boolean) {
-            if (on && profileKeepLocal) return
+            // A142: independently lower only the normal call-volume stream, after the helper opened its paths.
+            // Keep the MediaTek vendor mute keys and host mic untouched. The usual saved-volume restoration still runs.
+            if (on && profileKeepLocal) {
+                if (!profileLowerVolume || !CallRegistry.hasActiveCall()) return
+                val capture = helper.lastInfo?.optString("capture")
+                if (capture.isNullOrEmpty() || capture == "null") return
+            }
             try {
                 val s = android.media.AudioManager.STREAM_VOICE_CALL
                 if (on) {

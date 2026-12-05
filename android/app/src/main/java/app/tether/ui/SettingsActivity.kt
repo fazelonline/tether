@@ -144,7 +144,9 @@ class SettingsActivity : Screen() {
                 })
         }
         option("Keep host audio unchanged", Hub.PREF_NOTHING_KEEP_LOCAL,
-            "Do not lower call volume, use MediaTek mute keys, or mute/redirect the host microphone.")
+            "Do not use MediaTek mute keys or mute/redirect the host microphone. The separate volume option below is safe to test independently.")
+        option("Lower host call volume", Hub.PREF_NOTHING_LOWER_VOLUME,
+            "With host audio unchanged enabled, lower normal call volume after audio opens. Restore the original volume when the bridge ends.")
         option("Wait until call is active", Hub.PREF_NOTHING_WAIT_ACTIVE,
             "Open capture and injection after the other party answers; remote ringback audio may be absent.")
         option("Retry capture once on silence", Hub.PREF_NOTHING_RETRY,
