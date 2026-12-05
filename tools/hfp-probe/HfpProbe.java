@@ -31,13 +31,46 @@ public final class HfpProbe {
     if(stat(looper,"myLooper",NONE)==null)stat(looper,"prepareMainLooper",NONE);
     Object thread=stat(cls("android.app.ActivityThread"),"systemMain",NONE);
     Object sys=call(thread,"getSystemContext",NONE);
-    Object ctx=call(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
+    Object shell=call(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
+    // Construct a standalone context for the actual calling UID's own package,
+    // rather than inheriting the system context's "android" attribution.
+    Object ai=call(shell,"getApplicationInfo",NONE);
+    int packageUid=ai.getClass().getField("uid").getInt(ai);
+    if(packageUid!=uid)throw new IllegalStateException("Shell package UID mismatch: "+packageUid);
+    Object ctx=shell;
+    if(!"com.android.shell".equals(call(shell,"getOpPackageName",NONE))){
+      Class<?> impl=cls("android.app.ContextImpl");
+      Field f=impl.getDeclaredField("mPackageInfo");
+      f.setAccessible(true);
+      Object loaded=f.get(shell);
+      Method create;
+      try{
+        create=impl.getDeclaredMethod("createAppContext",cls("android.app.ActivityThread"),cls("android.app.LoadedApk"),String.class);
+        create.setAccessible(true);
+        ctx=create.invoke(null,thread,loaded,"com.android.shell");
+      }catch(NoSuchMethodException e){
+        create=impl.getDeclaredMethod("createAppContext",cls("android.app.ActivityThread"),cls("android.app.LoadedApk"));
+        create.setAccessible(true);
+        ctx=create.invoke(null,thread,loaded);
+      }
+    }
+    Object attribution=call(ctx,"getAttributionSource",NONE);
+    System.out.println("attribution uid="+call(attribution,"getUid",NONE)+" package="+call(attribution,"getPackageName",NONE));
+    if(!"com.android.shell".equals(call(ctx,"getOpPackageName",NONE)) ||
+       !"com.android.shell".equals(call(attribution,"getPackageName",NONE)) ||
+       !Integer.valueOf(uid).equals(call(attribution,"getUid",NONE)))
+      throw new IllegalStateException("Shell context attribution mismatch; no Bluetooth changes made.");
     Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
     Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
-    System.out.println("HFP Probe 0.2 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    System.out.println("HFP Probe 0.3 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
     Object mgr=call(ctx,"getSystemService",new Class<?>[]{String.class},"bluetooth");
+    if(mgr==null){System.err.println("BluetoothManager unavailable");System.exit(2);}
     Object adapter=call(mgr,"getAdapter",NONE);
-    if(adapter==null || !Boolean.TRUE.equals(call(adapter,"isEnabled",NONE))){System.err.println("Bluetooth unavailable/off");System.exit(2);}
+    if(adapter==null){System.err.println("BluetoothAdapter is null");System.exit(2);}
+    Object state=call(adapter,"getState",NONE);
+    Object enabled=call(adapter,"isEnabled",NONE);
+    System.out.println("adapter="+adapter.getClass().getName()+" state="+state+" enabled="+enabled);
+    if(!Boolean.TRUE.equals(enabled)){System.err.println("Adapter reports disabled (state 10=OFF, 11=TURNING_ON, 12=ON, 13=TURNING_OFF). No Bluetooth changes made.");System.exit(2);}
     Set<?> bonded=(Set<?>)call(adapter,"getBondedDevices",NONE);
     ArrayList<Object> matches=new ArrayList<>();
     for(Object d:bonded)if(NAME.equals(call(d,"getName",NONE)))matches.add(d);
