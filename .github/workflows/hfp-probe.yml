@@ -1,0 +1,35 @@
+name: HFP Probe (shell jar)
+on:
+  workflow_dispatch:
+  push:
+    branches: [hfp-probe]
+    paths:
+      - '.github/workflows/hfp-probe.yml'
+      - 'tools/hfp-probe/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;36.0.0'
+      - name: Compile Java and Android DEX
+        run: |
+          mkdir -p classes output
+          javac --release 8 -d classes tools/hfp-probe/HfpProbe.java
+          "$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 26 --output output/hfp-probe.jar classes/HfpProbe.class
+          unzip -l output/hfp-probe.jar
+          unzip -Z1 output/hfp-probe.jar | grep -Fx classes.dex
+          (cd output && sha256sum hfp-probe.jar > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hfp-probe
+          path: output/
+          if-no-files-found: error

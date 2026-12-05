@@ -1,0 +1,92 @@
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Shell-only HFP diagnostic. No calling, contacts, SMS, or changes to other devices. */
+public final class HfpProbe {
+  static final int PROFILE=16;
+  static final String NAME="Nothing Phone (2a)";
+  static final Class<?>[] NONE=new Class<?>[0];
+  static Class<?> cls(String s) throws Exception { return Class.forName(s); }
+  static Object call(Object o,String n,Class<?>[] sig,Object... args) throws Exception {
+    try { Method m=o.getClass().getMethod(n,sig); m.setAccessible(true); return m.invoke(o,args); }
+    catch(InvocationTargetException e){ throw new Exception(n,e.getCause()); }
+  }
+  static Object stat(Class<?> c,String n,Class<?>[] sig,Object... args) throws Exception {
+    try { Method m=c.getMethod(n,sig); m.setAccessible(true); return m.invoke(null,args); }
+    catch(InvocationTargetException e){ throw new Exception(n,e.getCause()); }
+  }
+  static String state(int n){return n==0?"DISCONNECTED":n==1?"CONNECTING":n==2?"CONNECTED":n==3?"DISCONNECTING":"UNKNOWN("+n+")";}
+  public static void main(String[] args) {
+    try { run(args); } catch(Throwable e){e.printStackTrace(); System.exit(5);}
+  }
+  static void run(String[] args) throws Exception {
+    String action=args.length==0?"status":args[0];
+    if(args.length>1 || !Arrays.asList("status","connect","disconnect","disable").contains(action)){
+      System.err.println("Usage: HfpProbe [status|connect|disconnect|disable]"); System.exit(2);
+    }
+    int uid=(Integer)stat(cls("android.os.Process"),"myUid",NONE);
+    if(uid!=2000){System.err.println("Requires shell UID 2000; got "+uid); System.exit(2);}
+    Class<?> looper=cls("android.os.Looper");
+    Object thread=stat(cls("android.app.ActivityThread"),"systemMain",NONE);
+    if(stat(looper,"myLooper",NONE)==null)stat(looper,"prepareMainLooper",NONE);
+    Object sys=call(thread,"getSystemContext",NONE);
+    Object ctx=call(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
+    Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
+    Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
+    System.out.println("HFP Probe 0.1 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    Object mgr=call(ctx,"getSystemService",new Class<?>[]{String.class},"bluetooth");
+    Object adapter=call(mgr,"getAdapter",NONE);
+    if(adapter==null || !Boolean.TRUE.equals(call(adapter,"isEnabled",NONE))){System.err.println("Bluetooth unavailable/off");System.exit(2);}
+    Set<?> bonded=(Set<?>)call(adapter,"getBondedDevices",NONE);
+    ArrayList<Object> matches=new ArrayList<>();
+    for(Object d:bonded)if(NAME.equals(call(d,"getName",NONE)))matches.add(d);
+    if(matches.size()!=1){System.err.println("Expected exactly one paired "+NAME+"; found "+matches.size()+". No changes made.");System.exit(2);}
+    Object target=matches.get(0);
+    CompletableFuture<Object> ready=new CompletableFuture<>();
+    Object cb=Proxy.newProxyInstance(listener.getClassLoader(),new Class<?>[]{listener},(p,m,a)->{
+      switch(m.getName()){
+        case "onServiceConnected": if(((Integer)a[0])==PROFILE)ready.complete(a[1]);break;
+        case "toString":return "HfpProbeListener";
+        case "hashCode":return System.identityHashCode(p);
+        case "equals":return p==a[0];
+      }return null;
+    });
+    Object requested=call(adapter,"getProfileProxy",new Class<?>[]{context,listener,int.class},ctx,cb,PROFILE);
+    System.out.println("profile="+PROFILE+" proxyRequested="+requested+" action="+action);
+    if(!Boolean.TRUE.equals(requested))System.exit(3);
+    Thread worker=new Thread(()->{
+      Object hf=null;int code=0;
+      try{
+        hf=ready.get(12,TimeUnit.SECONDS);
+        System.out.println("proxy="+hf.getClass().getName());
+        Class<?>[] sig={device};
+        int policy=(Integer)call(hf,"getConnectionPolicy",sig,target);
+        int before=(Integer)call(hf,"getConnectionState",sig,target);
+        System.out.println("before policy="+policy+" state="+state(before));
+        if(action.equals("connect") && before!=2){
+          Object ok=call(hf,"setConnectionPolicy",new Class<?>[]{device,int.class},target,100);
+          System.out.println("setPolicy(100)="+ok);
+          if(!Boolean.TRUE.equals(ok))code=4;
+        }else if(action.equals("disconnect")){
+          System.out.println("disconnect="+call(hf,"disconnect",sig,target));
+        }else if(action.equals("disable")){
+          System.out.println("setPolicy(0)="+call(hf,"setConnectionPolicy",new Class<?>[]{device,int.class},target,0));
+        }
+        if(!action.equals("status"))for(int i=0;i<15;i++){
+          Thread.sleep(1000);
+          int s=(Integer)call(hf,"getConnectionState",sig,target);
+          System.out.println("t="+(i+1)+"s state="+state(s));
+          if((action.equals("connect")&&s==2)||(!action.equals("connect")&&s==0))break;
+        }
+        int end=(Integer)call(hf,"getConnectionState",sig,target);
+        System.out.println("final policy="+call(hf,"getConnectionPolicy",sig,target)+" state="+state(end));
+        if(action.equals("connect")&&end!=2)code=4;
+      }catch(Throwable e){e.printStackTrace();code=5;}
+      finally{
+        if(hf!=null)try{call(adapter,"closeProfileProxy",new Class<?>[]{int.class,profile},PROFILE,hf);}catch(Exception ignored){}
+        System.exit(code);
+      }
+    },"hfp-probe");worker.start();stat(looper,"loop",NONE);
+  }
+}
