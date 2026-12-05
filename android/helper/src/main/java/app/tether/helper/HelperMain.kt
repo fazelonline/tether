@@ -147,6 +147,7 @@ object HelperMain {
         /** Bumped by every start and stop: an audio thread of an older call stops on its own. */
         @Volatile private var callGen = 0
         @Volatile private var localMuted = false
+        @Volatile private var keepLocalAudio = false
         /** How this call mutes the phone's microphone (see LocalMutes); the uplink check may undo it. */
         @Volatile private var plan = LocalMutes.Plan.NONE
         @Volatile private var check: UplinkCheck? = null
@@ -334,18 +335,22 @@ object HelperMain {
             running = true
             pathsOpen = false
             val gen = ++callGen
-            localMuted = true
+            testLine = cfg.optBoolean("testLine")
+            keepLocalAudio = CallAudio.isNothingA142 && !testLine && cfg.optBoolean("keepLocalAudio")
+            val waitForActive = CallAudio.isNothingA142 && !testLine && cfg.optBoolean("waitForActive")
+            localMuted = !keepLocalAudio
             // The call is bridged to the iPhone: silence the Android phone's own earpiece always (the microphone is
             // decided once the paths are open, see applyMic). The downlink is still captured, the injected uplink still
             // goes out.
             val micCfg = MicConfig.of(cfg)
-            mic = micCfg.mic
+            mic = if (keepLocalAudio) MicPath.Setting.OPEN else micCfg.mic
             redirectMemory = micCfg.redirect ?: emptyMap()
             muteMemory = micCfg.muteMemory
             legacyNoMute = micCfg.legacyNoMute
-            testLine = cfg.optBoolean("testLine")
             plan = LocalMutes.Plan.NONE; keptBlind = false
-            val local = CallAudio.localCallAudio(muted = true, mic = false, errors = errors)
+            val local = if (keepLocalAudio) CallAudio.Local("A142 experiment: host audio left unchanged", true)
+                else CallAudio.localCallAudio(muted = true, mic = false, errors = errors)
+            if (waitForActive) ShellEnv.log("A142 experiment: wait for active call before opening audio paths")
             localNote = local.note; localOk = local.ok
             stats.reset()
             meter.take()
@@ -357,7 +362,7 @@ object HelperMain {
                 val gate = OpenGate()
                 // Nothing of the call's audio exists before the phone routes it (see OpenGate).
                 val waitedMode = CallAudio.audioMode()
-                while (running && callGen == gen && !gate.ready(CallAudio.audioMode(), activeForMs())) Thread.sleep(30)
+                while (running && callGen == gen && ((waitForActive && !callActive) || !gate.ready(CallAudio.audioMode(), activeForMs()))) Thread.sleep(30)
                 if (!running || callGen != gen) return@Thread
                 // Each direction has its own grace for the interception API (a slow capture used to leave the
                 // injection none, issue #14), and every inject method is tried until one is routed to the call.
@@ -624,7 +629,7 @@ object HelperMain {
                     ShellEnv.log("path: $text")
                     // While the record and track are still open: is Android silencing them, or does the phone deliver nothing?
                     autoDiag(e.wire)
-                    info(JSONObject().put("path", JSONObject().put("event", e.wire).put("note", text)))
+                    info(JSONObject().put("path", JSONObject().put("id", startId).put("event", e.wire).put("note", text)))
                 }
             }, "watch").apply { start() })
         }
@@ -874,7 +879,7 @@ object HelperMain {
             withAudio {
                 if (!running) return
                 val micCfg = MicConfig.of(req)
-                mic = micCfg.mic
+                mic = if (keepLocalAudio) MicPath.Setting.OPEN else micCfg.mic
                 micCfg.redirect?.let { redirectMemory = it }
                 muteMemory = micCfg.muteMemory
                 legacyNoMute = micCfg.legacyNoMute
@@ -991,6 +996,7 @@ object HelperMain {
             inject?.stop(); inject = null
             if (localMuted) { localMuted = false; CallAudio.localCallAudio(muted = false, mic = false, errors = JSONArray()) }
             plan = LocalMutes.Plan.NONE; check = null; keptBlind = false
+            keepLocalAudio = false
             callActive = true; activeSinceMs = -1
         }
     }

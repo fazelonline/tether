@@ -19,6 +19,7 @@ class SettingsActivity : Screen() {
     override fun build() {
         topBar(getString(R.string.ui_settings), true)
         microphone()
+        if (CallAudio.isNothingA142) nothingAudio()
 
         val calls = card()
         row(calls, R.drawable.ic_ui_call, Tone.NEUTRAL, getString(R.string.ui_call_screen), getString(R.string.ui_call_screen_sub),
@@ -111,6 +112,43 @@ class SettingsActivity : Screen() {
                 else -> R.string.uplink_unverified
             }), 12f, if (u == "muted-locally-fixed") R.color.warn else R.color.muted).apply { setPadding(0, dp(4), 0, dp(4)) })
         }
+    }
+
+    /** Experimental settings for A142 only; the choices take effect at the next bridge start. */
+    private fun nothingAudio() {
+        val c = card()
+        header(c, "Nothing A142 · Experimental call audio")
+        c.addView(muted("Changes apply to the next call. For testing, use a consenting caller and keep the SIM phone away from the client: its microphone and earpiece may stay on. Voice Call capture may include your own voice."))
+        fun method(title: String, key: String, default: String, options: List<String>) {
+            val current = app.prefs.getString(key, default) ?: default
+            row(c, null, Tone.NEUTRAL, title, current) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setSingleChoiceItems(options.toTypedArray(), options.indexOf(current)) { dialog, which ->
+                        app.prefs.edit().putString(key, options[which]).apply()
+                        dialog.dismiss()
+                        render()
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+        method("Capture (far-end voice)", Hub.PREF_NOTHING_CAPTURE, "voice_downlink",
+            listOf("voice_downlink", "intercept", "voice_call", "telephony_rx", "auto"))
+        method("Injection (client voice)", Hub.PREF_NOTHING_INJECT, "policy_mix",
+            listOf("policy_mix", "intercept", "telephony_tx", "auto"))
+        fun option(title: String, key: String, note: String) {
+            row(c, null, Tone.NEUTRAL, title, note,
+                end = toggle(app.prefs.getBoolean(key, true), title) { on ->
+                    app.prefs.edit().putBoolean(key, on).apply()
+                })
+        }
+        option("Keep host audio unchanged", Hub.PREF_NOTHING_KEEP_LOCAL,
+            "Do not lower call volume, use MediaTek mute keys, or mute/redirect the host microphone.")
+        option("Wait until call is active", Hub.PREF_NOTHING_WAIT_ACTIVE,
+            "Open capture and injection after the other party answers; remote ringback audio may be absent.")
+        option("Retry capture once on silence", Hub.PREF_NOTHING_RETRY,
+            "If all captured samples stay zero, retry the alternate downlink method, then give the call back normally.")
     }
 
     /** Android's own radio button, in the accent; the row around it takes the tap. */

@@ -67,6 +67,8 @@ object CallAudio {
      */
     const val MIN_SDK_AUDIO = 30
     const val FULL_SDK_AUDIO = 33
+    /** The experimental host profile is deliberately limited to the reported Nothing Phone (2a). */
+    val isNothingA142: Boolean get() = Build.MODEL.equals("A142", ignoreCase = true) && Build.MANUFACTURER.equals("Nothing", ignoreCase = true)
     val captureMethods: List<String> get() = captureMethodsFor(Build.VERSION.SDK_INT)
     val injectMethods: List<String> get() = injectMethodsFor(Build.VERSION.SDK_INT) { interceptInjectDead }
 

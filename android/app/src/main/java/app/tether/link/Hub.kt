@@ -58,6 +58,11 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         const val PREF_MIC = "phone_mic"
         const val PREF_CALL_SCREEN = "call_screen_bridged"
         const val PREF_SAVED_VOLUME = "call_volume_before_bridge"
+        const val PREF_NOTHING_CAPTURE = "nothing_capture"
+        const val PREF_NOTHING_INJECT = "nothing_inject"
+        const val PREF_NOTHING_KEEP_LOCAL = "nothing_keep_local_audio"
+        const val PREF_NOTHING_WAIT_ACTIVE = "nothing_wait_active"
+        const val PREF_NOTHING_RETRY = "nothing_retry_capture"
         /** Debug flag (adb): validate send/dial/add without touching the radio or the provider. */
         @Volatile var dryRun = false
     }
@@ -1018,6 +1023,11 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         /** When this call's start INFO came (elapsed ms; 0: not yet), the method choice the start used, restarts so far. */
         @Volatile private var infoAt = 0L
         private var startChoice = "auto"
+        @Volatile private var captureChoice = "auto"
+        @Volatile private var captureRetryUsed = false
+        private var captureRetryEnabled = false
+        private var profileKeepLocal = false
+        private var profileWaitActive = false
         private var restarts = 0
         /** What the helper was last told: the bridged call is active (the uplink flows only then). */
         @Volatile private var sentActive = false
@@ -1229,6 +1239,24 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             // both ends silent, and do not bridge this firmware's calls again (issue #13).
             // Only after [AudioOwner.ZERO_CALLS] such calls in a row: one call of a silent far end looks the same.
             if (running && p.optString("event") == "down-zeros" && !onlyTestLine()) {
+                // A142 experiment: retry one alternative capture, then retain the normal give-back safety path.
+                if (captureRetryEnabled && !captureRetryUsed && CallRegistry.hasActiveCall()) {
+                    captureRetryUsed = true
+                    val bridgeStarted = bridgedAt
+                    val previous = helper.lastInfo?.optString("capture") ?: captureChoice
+                    val next = if (previous == "voice_downlink") "intercept" else "voice_downlink"
+                    audioCtl.execute {
+                        lock.lock()
+                        try {
+                            if (running && bridgedAt == bridgeStarted && CallRegistry.hasActiveCall()) {
+                                captureChoice = next
+                                LinkLog.add("A142 experiment: silent $previous; retrying capture $next once")
+                                startHelper(codec?.rate ?: 16000, startChoice)
+                            }
+                        } finally { lock.unlock() }
+                    }
+                    return
+                }
                 zerosThisCall = true
                 givenBack = true
                 if (helper.noteZeroCall()) LinkLog.add("call audio: this phone gives Tether no call audio (${AudioOwner.ZERO_CALLS} calls in a row): " +
@@ -1309,10 +1337,12 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             sentActive = CallRegistry.hasActiveCall()
             // The test line is VoIP with no far end: its results say nothing about real calls, so they are not remembered.
             val test = onlyTestLine()
-            helper.start(rate, "auto", inject, app.prefs.getInt("inject_ms", 40), test, mic = mic.wire,
-                micMute = LocalMutes.wantMicMute(micSetting, mem), micCheck = LocalMutes.wantCheck(mem),
+            helper.start(rate, captureChoice, inject, app.prefs.getInt("inject_ms", 40), test,
+                mic = if (profileKeepLocal) MicPath.Setting.OPEN.wire else mic.wire,
+                micMute = !profileKeepLocal && LocalMutes.wantMicMute(micSetting, mem), micCheck = LocalMutes.wantCheck(mem),
                 redirect = if (test) JSONObject() else MicPath.memoryJson(redirectMemory()),
-                muteMemory = if (test) null else mem?.wire, active = sentActive)
+                muteMemory = if (test) null else mem?.wire, active = sentActive,
+                keepLocalAudio = profileKeepLocal, waitForActive = profileWaitActive)
         }
 
         /** Tells the helper when the bridged call becomes active (dialing → connected, hold → unhold) or stops being so. */
@@ -1482,8 +1512,17 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                     }
                 }
             }
+            val profile = CallAudio.isNothingA142 && !onlyTestLine()
+            captureChoice = if (profile) app.prefs.getString(PREF_NOTHING_CAPTURE, "voice_downlink") ?: "voice_downlink" else "auto"
+            captureRetryUsed = false
+            captureRetryEnabled = profile && app.prefs.getBoolean(PREF_NOTHING_RETRY, true)
+            profileKeepLocal = profile && app.prefs.getBoolean(PREF_NOTHING_KEEP_LOCAL, true)
+            profileWaitActive = profile && app.prefs.getBoolean(PREF_NOTHING_WAIT_ACTIVE, true)
+            val injection = if (profile) app.prefs.getString(PREF_NOTHING_INJECT, "policy_mix") ?: "policy_mix"
+                else app.prefs.getString("inject", "auto") ?: "auto"
+            if (profile) LinkLog.add("A142 experiment: capture=$captureChoice inject=$injection keepLocal=$profileKeepLocal waitActive=$profileWaitActive retry=$captureRetryEnabled")
             quietLocalEarpiece(true) // before the helper starts, so the saved level is the user's
-            startHelper(k.rate, app.prefs.getString("inject", "auto") ?: "auto")
+            startHelper(k.rate, injection)
             c.sendUrgent(startMessage(k))
             muteLocalMic(true)
             LinkService.running?.peripheral?.tune(c.transport.address, high = true)
@@ -1597,6 +1636,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
          * level set at the call's start did not always hold. The far end heard itself through the open microphone.
          */
         private fun quietLocalEarpiece(on: Boolean) {
+            if (on && profileKeepLocal) return
             try {
                 val s = android.media.AudioManager.STREAM_VOICE_CALL
                 if (on) {
