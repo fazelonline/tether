@@ -28,13 +28,13 @@ public final class HfpProbe {
     int uid=(Integer)stat(cls("android.os.Process"),"myUid",NONE);
     if(uid!=2000){System.err.println("Requires shell UID 2000; got "+uid); System.exit(2);}
     Class<?> looper=cls("android.os.Looper");
-    Object thread=stat(cls("android.app.ActivityThread"),"systemMain",NONE);
     if(stat(looper,"myLooper",NONE)==null)stat(looper,"prepareMainLooper",NONE);
+    Object thread=stat(cls("android.app.ActivityThread"),"systemMain",NONE);
     Object sys=call(thread,"getSystemContext",NONE);
     Object ctx=call(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
     Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
     Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
-    System.out.println("HFP Probe 0.1 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    System.out.println("HFP Probe 0.2 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
     Object mgr=call(ctx,"getSystemService",new Class<?>[]{String.class},"bluetooth");
     Object adapter=call(mgr,"getAdapter",NONE);
     if(adapter==null || !Boolean.TRUE.equals(call(adapter,"isEnabled",NONE))){System.err.println("Bluetooth unavailable/off");System.exit(2);}
