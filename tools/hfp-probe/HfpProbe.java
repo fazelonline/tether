@@ -62,11 +62,36 @@ public final class HfpProbe {
       throw new IllegalStateException("Shell context attribution mismatch; no Bluetooth changes made.");
     Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
     Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
-    System.out.println("HFP Probe 0.3 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    System.out.println("HFP Probe 0.4 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    // app_process is not a normal application launched from zygote; framework
+    // initializers may not have supplied this process-local service registry.
+    Class<?> init=cls("android.bluetooth.BluetoothFrameworkInitializer");
+    Class<?> bsm=cls("android.os.BluetoothServiceManager");
+    Object registry=stat(init,"getBluetoothServiceManager",NONE);
+    System.out.println("BluetoothServiceManager initial="+(registry!=null));
+    if(registry==null){
+      Constructor<?> ctor=bsm.getDeclaredConstructor();ctor.setAccessible(true);
+      stat(init,"setBluetoothServiceManager",new Class<?>[]{bsm},ctor.newInstance());
+      registry=stat(init,"getBluetoothServiceManager",NONE);
+      System.out.println("BluetoothServiceManager initialized="+(registry!=null));
+    }
+    Object binder=stat(cls("android.os.ServiceManager"),"checkService",new Class<?>[]{String.class},"bluetooth_manager");
+    System.out.println("bluetooth_manager binder="+(binder!=null));
+    if(binder!=null)System.out.println("binder alive="+call(binder,"isBinderAlive",NONE));
+    if(registry!=null){
+      Object registerer=call(registry,"getBluetoothManagerServiceRegisterer",NONE);
+      Object registeredBinder=call(registerer,"get",NONE);
+      System.out.println("Bluetooth registerer binder="+(registeredBinder!=null));
+    }
     Object mgr=call(ctx,"getSystemService",new Class<?>[]{String.class},"bluetooth");
     if(mgr==null){System.err.println("BluetoothManager unavailable");System.exit(2);}
     Object adapter=call(mgr,"getAdapter",NONE);
-    if(adapter==null){System.err.println("BluetoothAdapter is null");System.exit(2);}
+    if(adapter==null){
+      System.out.println("Manager adapter null; trying createAdapter with verified Shell attribution");
+      adapter=stat(cls("android.bluetooth.BluetoothAdapter"),"createAdapter",new Class<?>[]{cls("android.content.AttributionSource")},attribution);
+    }
+    if(adapter==null){System.err.println("BluetoothAdapter still null; no Bluetooth changes made");System.exit(2);}
+    final Object activeAdapter=adapter;
     Object state=call(adapter,"getState",NONE);
     Object enabled=call(adapter,"isEnabled",NONE);
     System.out.println("adapter="+adapter.getClass().getName()+" state="+state+" enabled="+enabled);
@@ -117,7 +142,7 @@ public final class HfpProbe {
         if(action.equals("connect")&&end!=2)code=4;
       }catch(Throwable e){e.printStackTrace();code=5;}
       finally{
-        if(hf!=null)try{call(adapter,"closeProfileProxy",new Class<?>[]{int.class,profile},PROFILE,hf);}catch(Exception ignored){}
+        if(hf!=null)try{call(activeAdapter,"closeProfileProxy",new Class<?>[]{int.class,profile},PROFILE,hf);}catch(Exception ignored){}
         System.exit(code);
       }
     },"hfp-probe");worker.start();stat(looper,"loop",NONE);
