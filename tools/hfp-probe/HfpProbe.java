@@ -80,8 +80,11 @@ public final class HfpProbe {
   }
   static void run(String[] args) throws Exception {
     String action=args.length==0?"status":args[0];
-    if(args.length>1 || !Arrays.asList("status","connect","disconnect","disable","account","select","calls").contains(action)){
-      System.err.println("Usage: HfpProbe [status|connect|disconnect|disable|account|select|calls]"); System.exit(2);
+    if((action.equals("dial") ? args.length!=2 : args.length>1) || !Arrays.asList("status","connect","disconnect","disable","account","select","calls","dial","answer","reject").contains(action)){
+      System.err.println("Usage: HfpProbe [status|connect|disconnect|disable|account|select|calls|answer|reject|dial NUMBER]"); System.exit(2);
+    }
+    if(action.equals("dial") && !args[1].matches("\\+?[0-9]{7,15}")){
+      System.err.println("Use an ordinary telephone number with 7-15 digits, optionally prefixed by +. No service or short codes.");System.exit(2);
     }
     int uid=(Integer)stat(cls("android.os.Process"),"myUid",NONE);
     if(uid!=2000){System.err.println("Requires shell UID 2000; got "+uid); System.exit(2);}
@@ -120,7 +123,7 @@ public final class HfpProbe {
       throw new IllegalStateException("Shell context attribution mismatch; no Bluetooth changes made.");
     Class<?> context=cls("android.content.Context"),device=cls("android.bluetooth.BluetoothDevice");
     Class<?> listener=cls("android.bluetooth.BluetoothProfile$ServiceListener"),profile=cls("android.bluetooth.BluetoothProfile");
-    System.out.println("HFP Probe 0.5 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
+    System.out.println("HFP Probe 0.6 | uid="+uid+" package="+call(ctx,"getPackageName",NONE)+" opPackage="+call(ctx,"getOpPackageName",NONE));
     // app_process is not a normal application launched from zygote; framework
     // initializers may not have supplied this process-local service registry.
     Class<?> init=cls("android.bluetooth.BluetoothFrameworkInitializer");
@@ -184,6 +187,35 @@ public final class HfpProbe {
         if(action.equals("account") || action.equals("select")){
           if(before!=2)throw new IllegalStateException("HFP not connected");
           code=account(shellContext,target,action.equals("select"));
+          return;
+        }
+        if(action.equals("dial") || action.equals("answer") || action.equals("reject")){
+          if(before!=2)throw new IllegalStateException("HFP not connected");
+          List<?> existing=(List<?>)call(hf,"getCurrentCalls",sig,target);
+          if(existing==null)throw new IllegalStateException("Call state unavailable; no action taken");
+          if(action.equals("dial")){
+            if(!existing.isEmpty())throw new IllegalStateException("Existing call; no new call placed");
+            Object result=call(hf,"dial",new Class<?>[]{device,String.class},target,args[1]);
+            System.out.println("dialRequestAccepted="+(result!=null && !Boolean.FALSE.equals(result)));
+            if(result==null || Boolean.FALSE.equals(result)){code=4;return;}
+          }else{
+            // Only a single ringing call is eligible; do not affect active or waiting calls.
+            if(existing.size()!=1 || !Integer.valueOf(4).equals(call(existing.get(0),"getState",NONE)))
+              throw new IllegalStateException("Expected one incoming call; no action taken");
+            Object result=action.equals("answer")?
+              call(hf,"acceptCall",new Class<?>[]{device,int.class},target,0):
+              call(hf,"rejectCall",sig,target);
+            System.out.println(action+"RequestAccepted="+result);
+            if(!Boolean.TRUE.equals(result)){code=4;return;}
+          }
+          // Observe asynchronous result without retrying or logging any numbers.
+          for(int i=0;i<8;i++){
+            Thread.sleep(1000);
+            List<?> current=(List<?>)call(hf,"getCurrentCalls",sig,target);
+            ArrayList<String> states=new ArrayList<>();
+            if(current!=null)for(Object c:current)states.add(String.valueOf(call(c,"getState",NONE)));
+            System.out.println("t="+(i+1)+"s callStates="+(current==null?"unavailable":states)+" audioState="+call(hf,"getAudioState",sig,target));
+          }
           return;
         }
         if(action.equals("calls")){
