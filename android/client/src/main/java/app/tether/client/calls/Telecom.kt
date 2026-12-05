@@ -79,6 +79,26 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         get() = prefs.getBoolean("coloros_self_managed_outgoing", false)
         set(v) { prefs.edit().putBoolean("coloros_self_managed_outgoing", v).apply(); app.changed() }
 
+    /** Explicit, opt-in outgoing experiment: let Telecom validate a registered account itself.
+     * Some OEMs report different enabled flags to apps and shell. Never change system enablement
+     * or retry a call automatically. Incoming calls retain their normal routing. */
+    var directManagedTest: Boolean
+        get() = prefs.getBoolean("coloros_direct_managed_test", false)
+        set(v) { prefs.edit().putBoolean("coloros_direct_managed_test", v).apply(); app.changed() }
+
+    @SuppressLint("MissingPermission")
+    private fun directManagedTarget(sub: Int?): PhoneAccountHandle? {
+        if (!directManagedTest || !usePhoneApp || selfManagedOutgoing || !hasCallPermission()) return null
+        val known = registeredIds().map(::handleOf).filter { h ->
+            runCatching { ownPhoneAccount(h)?.hasCapabilities(PhoneAccount.CAPABILITY_CALL_PROVIDER) == true }.getOrDefault(false)
+        }
+        // Never silently switch SIMs when the user explicitly chose one.
+        if (sub != null) return known.firstOrNull { subOf(it) == sub }
+            ?: known.singleOrNull { subOf(it) == null }
+        val preferred = runCatching { tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL) }.getOrNull()
+        return known.firstOrNull { it == preferred } ?: known.singleOrNull()
+    }
+
     /** No phone numbers, addresses or raw request extras in diagnostics. */
     private fun <T> inspect(block: () -> T): String = runCatching { block()?.toString() ?: "null" }
         .getOrElse { "unavailable (" + it.javaClass.simpleName + ")" }
@@ -108,7 +128,7 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
 
     @SuppressLint("MissingPermission")
     fun diagnosticLines(): List<String> = listOf(
-        "usePhoneApp=$usePhoneApp selfManagedOutgoing=$selfManagedOutgoing linkConnected=${app.link.isConnected}",
+        "usePhoneApp=$usePhoneApp selfManagedOutgoing=$selfManagedOutgoing directManagedTest=$directManagedTest linkConnected=${app.link.isConnected}",
         "defaultOutgoingTel=${inspect { handleLabel(tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL)) }}",
         "callCapableAccounts=${inspect { tm.callCapablePhoneAccounts.joinToString { handleLabel(it) } }}",
         "ownRegisteredAccounts=${if (android.os.Build.VERSION.SDK_INT >= 35) inspect { tm.registeredPhoneAccounts.joinToString { handleLabel(it.accountHandle) + ":enabled=" + it.isEnabled } } else "API < 35"}",
@@ -317,9 +337,15 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
      */
     @SuppressLint("MissingPermission")   // MANAGE_OWN_CALLS (install time) is what a self-managed account needs
     fun placeCall(number: String, sub: Int?): Boolean {
-        val target = if (selfManagedOutgoing) account else accountFor(sub).takeIf { it == account || hasCallPermission() } ?: account
+        val direct = directManagedTest && usePhoneApp && !selfManagedOutgoing
+        val target = if (direct) {
+            directManagedTarget(sub) ?: run {
+                app.journal.add("Telecom trace: direct managed test has no matching registered account or CALL_PHONE permission; no call placed")
+                return false
+            }
+        } else if (selfManagedOutgoing) account else accountFor(sub).takeIf { it == account || hasCallPermission() } ?: account
         val trace = UUID.randomUUID().toString().take(8)
-        app.journal.add("Telecom trace: placeCall trace=$trace sub=$sub " + accountDetails(target))
+        app.journal.add("Telecom trace: placeCall trace=$trace sub=$sub directManaged=$direct " + accountDetails(target))
         pendingTraces.add(trace)
         return try {
             tm.placeCall(Uri.fromParts(PhoneAccount.SCHEME_TEL, number, null), Bundle().apply {

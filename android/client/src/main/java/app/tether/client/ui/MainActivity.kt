@@ -1275,6 +1275,13 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, v -> t.selfManagedOutgoing = v }
         })
         c.addView(label("Off: test the system Phone account. On: calls from Tether use its own working screen; managed incoming accounts stay registered.", R.color.muted, 13f))
+        c.addView(Switch(this).apply {
+            text = "Direct managed outgoing test"; textSize = 15f
+            setTextColor(col(R.color.text)); isChecked = t.directManagedTest
+            setPadding(0, dp(8), 0, dp(8))
+            setOnCheckedChangeListener { _, v -> t.directManagedTest = v }
+        })
+        c.addView(label("Experimental: with Phone app on and keypad fallback off, ask Telecom to place the call using the selected registered SIM account even if its status is reported disabled. Android still decides whether to accept it. No automatic redial; incoming routing unchanged.", R.color.muted, 13f))
         c.addView(button("Telecom diagnostics", Look.OUTLINED) {
             val lines = t.diagnosticLines()
             lines.forEach { app.journal.add("Telecom snapshot: $it") }
