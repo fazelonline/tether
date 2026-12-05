@@ -49,6 +49,12 @@ object ClientReport {
         s.kv("Default phone app", runCatching { tm.defaultDialerPackage }.getOrNull())
         s.kv("Dialer role held by Tether Client", runCatching { app.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_DIALER) }.getOrNull())
 
+        val td = r.section("ColorOS Telecom diagnostics")
+        app.telecom.diagnosticLines().forEach { td.line(it) }
+        val nm = app.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 34) td.kv("Full screen intent allowed", nm.canUseFullScreenIntent())
+        td.kv("Incoming calls channel importance", nm.getNotificationChannel("calls")?.importance)
+
         val l = r.section("Link")
         l.kv("State", app.linkState.name.lowercase()).kv("Transport", app.transport).kv("Paired", app.identity.isPaired)
         l.kv("Round trip", app.link.roundTripMs?.let { "$it ms" })

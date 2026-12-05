@@ -1,0 +1,40 @@
+name: ColorOS client experimental APK
+on:
+  push:
+    branches: [coloros-client]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: coloros-client-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TETHER_MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+      - name: Compile client and run unit tests
+        working-directory: android
+        run: ./gradlew --console=plain :client:assembleRelease :client:testDebugUnitTest
+      - name: Stage experimental APK
+        run: |
+          mkdir -p dist
+          cp android/client/build/outputs/apk/release/client-release.apk dist/Tether-Client-ColorOS-${GITHUB_SHA::7}.apk
+          sha256sum dist/*.apk > dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tether-coloros-client-apk
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error

@@ -1267,6 +1267,21 @@ class MainActivity : Activity() {
                 c.addView(button(getString(R.string.allow_phone_calls), Look.OUTLINED) { requestPermissions(t.phonePermissions, 2) })
             }
         }
+        c.addView(label("ColorOS experiments", R.color.accent, 12f, bold = true))
+        c.addView(Switch(this).apply {
+            text = "Use Tether keypad fallback for outgoing calls"; textSize = 15f
+            setTextColor(col(R.color.text)); isChecked = t.selfManagedOutgoing
+            setPadding(0, dp(8), 0, dp(8))
+            setOnCheckedChangeListener { _, v -> t.selfManagedOutgoing = v }
+        })
+        c.addView(label("Off: test the system Phone account. On: calls from Tether use its own working screen; managed incoming accounts stay registered.", R.color.muted, 13f))
+        c.addView(button("Telecom diagnostics", Look.OUTLINED) {
+            val lines = t.diagnosticLines()
+            lines.forEach { app.journal.add("Telecom snapshot: $it") }
+            AlertDialog.Builder(this).setTitle("Telecom diagnostics")
+                .setMessage(lines.joinToString("\n\n"))
+                .setPositiveButton(android.R.string.ok, null).show()
+        })
         // Calls in this app's own screen ring through a full-screen notification: from Android 14 that wakes the screen
         // only with "Full screen notifications" allowed for the app. Calls in the Phone app ring in the Phone app's own
         // screen and need no such permission, so it is asked for only while calls would come to this app's own screen

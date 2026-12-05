@@ -74,6 +74,49 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         get() = prefs.getBoolean(PREF_PHONE_APP, true)
         set(v) { prefs.edit().putBoolean(PREF_PHONE_APP, v).apply(); syncPhoneAccounts(); app.changed() }
 
+    /** Keep managed incoming accounts registered while optionally using the proven self-managed keypad path. */
+    var selfManagedOutgoing: Boolean
+        get() = prefs.getBoolean("coloros_self_managed_outgoing", false)
+        set(v) { prefs.edit().putBoolean("coloros_self_managed_outgoing", v).apply(); app.changed() }
+
+    /** No phone numbers, addresses or raw request extras in diagnostics. */
+    private fun <T> inspect(block: () -> T): String = runCatching { block()?.toString() ?: "null" }
+        .getOrElse { "unavailable (" + it.javaClass.simpleName + ")" }
+
+    private fun handleLabel(h: PhoneAccountHandle?): String = when {
+        h == null -> "none"
+        h.componentName.packageName == app.packageName -> h.id
+        else -> "other:" + h.componentName.packageName
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun accountDetails(h: PhoneAccountHandle): String {
+        val registered = inspect { tm.getPhoneAccount(h) != null }
+        val enabled = inspect { tm.getPhoneAccount(h)?.isEnabled }
+        val capable = inspect { tm.callCapablePhoneAccounts.contains(h) }
+        val caps = inspect { tm.getPhoneAccount(h)?.capabilities?.let { Integer.toHexString(it) } }
+        return "${handleLabel(h)} registered=$registered enabled=$enabled callCapable=$capable caps=$caps " +
+            "incomingPermitted=${inspect { tm.isIncomingCallPermitted(h) }} outgoingPermitted=${inspect { tm.isOutgoingCallPermitted(h) }}"
+    }
+
+    @SuppressLint("MissingPermission")
+    fun diagnosticLines(): List<String> = listOf(
+        "usePhoneApp=$usePhoneApp selfManagedOutgoing=$selfManagedOutgoing linkConnected=${app.link.isConnected}",
+        "defaultOutgoingTel=${inspect { handleLabel(tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL)) }}",
+        "callCapableAccounts=${inspect { tm.callCapablePhoneAccounts.joinToString { handleLabel(it) } }}",
+        "isInCall=${inspect { tm.isInCall }} phonePermission=${hasPhonePermissions()}"
+    ) + (listOf(account) + registeredIds().sorted().map(::handleOf)).map(::accountDetails)
+
+    private val pendingTraces = HashSet<String>()
+
+    fun traceCallback(event: String, serviceManaged: Boolean, manager: PhoneAccountHandle?, request: ConnectionRequest) {
+        val trace = request.extras?.getString(EXTRA_TRACE)
+            ?: request.extras?.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS)?.getString(EXTRA_TRACE)
+        if (trace != null) pendingTraces.remove(trace)
+        app.journal.add("Telecom trace: $event managed=$serviceManaged manager=${handleLabel(manager)} " +
+            "requestAccount=${handleLabel(request.accountHandle)} trace=${trace ?: "none"} link=${app.link.isConnected}")
+    }
+
     fun phoneHandle(sub: Int?) = handleOf(if (sub == null) PHONE_ID else "$PHONE_ID-$sub")
     private fun handleOf(id: String) = PhoneAccountHandle(ComponentName(app, TetherPhoneConnectionService::class.java), id)
 
@@ -113,6 +156,7 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         }
         val key = wanted.joinToString("|") { "${it.first}:${it.second}" } + "/" + had.sorted().joinToString(",")
         if (key == syncedKey) return
+        val registered = mutableSetOf<String>()
         for ((sub, label) in wanted) runCatching {
             tm.registerPhoneAccount(PhoneAccount.builder(phoneHandle(sub), label)
                 .setCapabilities(PhoneAccount.CAPABILITY_CALL_PROVIDER)
@@ -121,12 +165,15 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
                 .setIcon(Icon.createWithResource(app, R.drawable.ic_tether).setTint(app.getColor(R.color.accent)))
                 .setHighlightColor(app.getColor(R.color.accent))
                 .build())
-        }.onFailure { app.journal.add("Phone app account not registered: ${it.message}") }
-        var ids = had + wanted.map { phoneHandle(it.first).id }
+            registered += phoneHandle(sub).id
+        }.onFailure { app.journal.add("Phone app account not registered: ${it.javaClass.simpleName}") }
+        var ids = had + registered
         if (perSim && PHONE_ID in ids) { runCatching { tm.unregisterPhoneAccount(handleOf(PHONE_ID)) }; ids = ids - PHONE_ID }
         prefs.edit().putStringSet(PREF_PHONE_IDS, ids).apply()
+        // Do not retry failed registrations on every UI refresh; report the actual successfully registered IDs.
         syncedKey = wanted.joinToString("|") { "${it.first}:${it.second}" } + "/" + ids.sorted().joinToString(",")
         if (ids != had) app.journal.add("Phone app accounts: ${ids.sorted()}")
+        app.journal.add("Telecom trace: registration " + wanted.joinToString { phoneHandle(it.first).id + "=" + (phoneHandle(it.first).id in registered) })
     }
 
     /**
@@ -255,14 +302,28 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
      */
     @SuppressLint("MissingPermission")   // MANAGE_OWN_CALLS (install time) is what a self-managed account needs
     fun placeCall(number: String, sub: Int?): Boolean {
-        val target = accountFor(sub).takeIf { it == account || hasCallPermission() } ?: account
+        val target = if (selfManagedOutgoing) account else accountFor(sub).takeIf { it == account || hasCallPermission() } ?: account
+        val trace = UUID.randomUUID().toString().take(8)
+        app.journal.add("Telecom trace: placeCall trace=$trace sub=$sub " + accountDetails(target))
+        pendingTraces.add(trace)
         return try {
             tm.placeCall(Uri.fromParts(PhoneAccount.SCHEME_TEL, number, null), Bundle().apply {
                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, target)
-                putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, Bundle().apply { sub?.let { putInt(EXTRA_SUB, it) } })
+                putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, Bundle().apply {
+                    putString(EXTRA_TRACE, trace)
+                    sub?.let { putInt(EXTRA_SUB, it) }
+                })
             })
+            app.journal.add("Telecom trace: placeCall returned trace=$trace")
+            main.postDelayed({
+                if (pendingTraces.remove(trace)) app.journal.add("Telecom trace: no matching callback within 5s trace=$trace (extras may have been stripped); no automatic redial")
+            }, 5000)
             true
-        } catch (t: Throwable) { app.journal.add("placeCall refused: ${t.message}"); false }
+        } catch (t: Throwable) {
+            pendingTraces.remove(trace)
+            app.journal.add("Telecom trace: placeCall refused trace=$trace ${t.javaClass.simpleName}")
+            false
+        }
     }
 
     fun hasCallPermission() = app.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -291,6 +352,7 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         }
         for (h in phoneAccountsOn(c.sub)) {
             try {
+                app.journal.add("Telecom trace: addNewIncomingCall " + accountDetails(h))
                 tm.addNewIncomingCall(h, extras)
                 app.journal.add("incoming call: Phone app (${h.id})")
                 return true
@@ -439,6 +501,7 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         const val EXTRA_LOCAL = "app.tether.client.LOCAL"
         const val EXTRA_STARTED = "app.tether.client.STARTED"
         const val EXTRA_SUB = "app.tether.client.SUB"
+        const val EXTRA_TRACE = "app.tether.client.TRACE"
         private const val PHONE_ID = "tether-phone"
         private const val PREF_PHONE_APP = "phone_app"
         private const val PREF_PHONE_IDS = "phone_app_accounts"
@@ -517,6 +580,7 @@ open class TetherConnectionService : ConnectionService() {
     protected open val inPhoneApp = false
 
     override fun onCreateIncomingConnection(account: PhoneAccountHandle?, request: ConnectionRequest): Connection {
+        app.telecom.traceCallback("incoming-created", inPhoneApp, account, request)
         val local = request.extras?.getString(TelecomBridge.EXTRA_LOCAL)
             ?: request.extras?.getBundle(TelecomManager.EXTRA_INCOMING_CALL_EXTRAS)?.getString(TelecomBridge.EXTRA_LOCAL)
             ?: return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR))
@@ -524,12 +588,13 @@ open class TetherConnectionService : ConnectionService() {
         // A started call (answered on the Android phone, moved here) is live already: no ring.
         val started = request.extras?.getBoolean(TelecomBridge.EXTRA_STARTED) == true ||
             request.extras?.getBundle(TelecomManager.EXTRA_INCOMING_CALL_EXTRAS)?.getBoolean(TelecomBridge.EXTRA_STARTED) == true
-        if (!started) conn.setRinging() else conn.setActive()
         conn.setInitialized()
+        if (!started) conn.setRinging() else conn.setActive()
         return app.telecom.attach(local, conn)
     }
 
     override fun onCreateIncomingConnectionFailed(account: PhoneAccountHandle?, request: ConnectionRequest) {
+        app.telecom.traceCallback("incoming-failed", inPhoneApp, account, request)
         // Telecom refused the call (too many calls, Do Not Disturb policy…): forget the binding, so that if it is
         // answered on the Android phone it shows up here as a started call with audio instead of a half-bound one.
         val local = request.extras?.getString(TelecomBridge.EXTRA_LOCAL)
@@ -539,13 +604,19 @@ open class TetherConnectionService : ConnectionService() {
     }
 
     override fun onCreateOutgoingConnection(account: PhoneAccountHandle?, request: ConnectionRequest): Connection {
-        val extras = request.extras
-        val mirrored = extras?.getString(TelecomBridge.EXTRA_LOCAL)
+        app.telecom.traceCallback("outgoing-created", inPhoneApp, account, request)
+        val raw = request.extras
+        val extras = Bundle().apply {
+            raw?.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS)?.let { putAll(it) }
+            raw?.let { putAll(it) }
+        }
+        val targetAccount = request.accountHandle ?: account
+        val mirrored = extras.getString(TelecomBridge.EXTRA_LOCAL)
         val local = mirrored ?: UUID.randomUUID().toString()
         // A carrier code (*123#) dialed in the Phone app with this app's account: no call (it would never connect, and
         // the Android phone's own dialog would wait there): it runs as USSD in this app's carrier-code screen.
         if (mirrored == null && UssdCodes.valid(request.address?.schemeSpecificPart.orEmpty())) {
-            app.openUssd(request.address!!.schemeSpecificPart, app.telecom.subOf(account))
+            app.openUssd(request.address!!.schemeSpecificPart, app.telecom.subOf(targetAccount))
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED, "USSD"))
         }
         // Dialed in the Phone app with this app's account but nothing to call through: say why there.
@@ -568,8 +639,8 @@ open class TetherConnectionService : ConnectionService() {
         if (mirrored == null) {
             // The SIM: this app's keypad says which; a call from the Phone app's keypad, its contacts or call history
             // comes with the SIM's account (dual SIM), else the SIM last used with that number.
-            val sub = extras?.takeIf { it.containsKey(TelecomBridge.EXTRA_SUB) }?.getInt(TelecomBridge.EXTRA_SUB)
-                ?: app.telecom.subOf(account) ?: if (inPhoneApp) app.state.preferredSim(number) else null
+            val sub = extras.takeIf { it.containsKey(TelecomBridge.EXTRA_SUB) }?.getInt(TelecomBridge.EXTRA_SUB)
+                ?: app.telecom.subOf(targetAccount) ?: if (inPhoneApp) app.state.preferredSim(number) else null
             app.service(callMode = true)
             app.calls.performStart(local, number, sub)
             if (!inPhoneApp) app.openCallScreen()
@@ -578,7 +649,9 @@ open class TetherConnectionService : ConnectionService() {
     }
 
     override fun onCreateOutgoingConnectionFailed(account: PhoneAccountHandle?, request: ConnectionRequest) {
+        app.telecom.traceCallback("outgoing-failed", inPhoneApp, account, request)
         val local = request.extras?.getString(TelecomBridge.EXTRA_LOCAL)
+            ?: request.extras?.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS)?.getString(TelecomBridge.EXTRA_LOCAL)
         if (local != null && app.telecom.moveFailed(local)) { app.journal.add("Telecom refused to move a call to the Phone app"); return }
         app.journal.add("Telecom refused an outgoing call")
         if (local != null) app.calls.localFailed(local) else app.problem(Problem.CALL_FAILED)
