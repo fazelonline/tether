@@ -41,11 +41,23 @@ object ClientReport {
         val (granted, missing) = permissions(app)
         s.kv("Permissions granted", granted.joinToString(", ")).kv("Permissions missing", missing.joinToString(", ").ifEmpty { "none" })
         s.kv("Link permissions", app.hasLinkPermissions()).kv("Microphone permission", app.hasMicPermission())
-        s.kv("Notifications allowed", app.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+        val nm = app.getSystemService(NotificationManager::class.java)
+        s.kv("Notifications allowed", nm.areNotificationsEnabled())
+        s.kv("Full-screen call notifications allowed", if (android.os.Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true)
+        s.kv("Incoming calls channel importance", nm.getNotificationChannel("calls")?.importance)
+        s.kv("Use Phone app for calls", app.telecom.usePhoneApp)
         s.kv("Battery optimisation off for Tether Client", app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName))
         val tm = app.getSystemService(TelecomManager::class.java)
-        val account = runCatching { tm.getPhoneAccount(app.telecom.account) }.getOrNull()
-        s.kv("Telecom phone account", if (account == null) "not registered" else "registered, ${if (account.isEnabled) "enabled" else "disabled"}")
+        val own = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 35) tm.registeredPhoneAccounts.firstOrNull { it.accountHandle == app.telecom.account }
+            else tm.getPhoneAccount(app.telecom.account)
+        }
+        val account = own.getOrNull()
+        s.kv("Telecom phone account", when {
+            own.isFailure -> "unavailable (${own.exceptionOrNull()?.javaClass?.simpleName})"
+            account == null -> "not registered"
+            else -> "registered, ${if (account.isEnabled) "enabled" else "disabled"}"
+        })
         s.kv("Default phone app", runCatching { tm.defaultDialerPackage }.getOrNull())
         s.kv("Dialer role held by Tether Client", runCatching { app.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_DIALER) }.getOrNull())
 

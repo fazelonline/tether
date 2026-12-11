@@ -114,8 +114,13 @@ class Notifier(private val app: ClientApp) {
 
     // ------------------------------------------------------------------ calls
 
+    // One alert per live incoming call. A late Telecom callback must not ring twice or undo onSilence.
+    private val incomingAlerts = HashSet<String>()
+    fun hasIncomingAlert(local: String) = local in incomingAlerts
+
     fun showIncomingCall(local: String, silent: Boolean = false) {
-        val c = app.calls.calls.firstOrNull { it.local == local } ?: return
+        val c = app.calls.calls.firstOrNull { it.local == local && it.incoming && it.state == "ringing" } ?: return
+        if (!silent && hasIncomingAlert(local)) return
         val who = c.name ?: app.format(c.number)
         val sim = app.state.simName(c.sub)
         val full = pi(Intent(app, CallActivity::class.java).putExtra(CallActivity.EXTRA_LOCAL, local).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), local.hashCode())
@@ -138,11 +143,17 @@ class Notifier(private val app: ClientApp) {
         }
         val n = b.build()
         if (!silent) n.flags = n.flags or Notification.FLAG_INSISTENT
-        nm.notify(TAG_CALL, local.hashCode(), n)
+        runCatching { nm.notify(TAG_CALL, local.hashCode(), n) }.onSuccess {
+            incomingAlerts.add(local)
+            app.journal.add("incoming notification posted silent=$silent channel=${if (silent) CH_ONGOING else CH_CALLS}")
+        }.onFailure { app.journal.add("incoming notification failed: ${it.javaClass.simpleName}") }
     }
 
     fun silenceIncoming(local: String) = showIncomingCall(local, silent = true)
-    fun cancelIncoming(local: String) = nm.cancel(TAG_CALL, local.hashCode())
+    fun cancelIncoming(local: String) {
+        incomingAlerts.remove(local)
+        nm.cancel(TAG_CALL, local.hashCode())
+    }
 
     fun showMissedCall(c: CallEntry, from: String, sim: String?) {
         val call = br(ACTION_CALL_BACK, c.id.toInt()) { putExtra(EXTRA_NUMBER, c.num); c.sub?.let { putExtra(EXTRA_SUB, it) } }

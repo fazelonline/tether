@@ -300,6 +300,17 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         return try {
             tm.addNewIncomingCall(account, extras)
             app.journal.add("incoming call: this app's call screen (${whyNotPhoneApp()})")
+            if (!started) main.postDelayed({
+                val ringing = app.calls.calls.any { it.local == local && it.incoming && it.state == "ringing" }
+                val conn = conns[local]
+                if (ringing && conn != null && !conn.inPhoneApp && conn.state == Connection.STATE_RINGING &&
+                    !moving.contains(local) && !app.notifier.hasIncomingAlert(local)) {
+                    app.journal.add("incoming UI callback absent; posting self-managed fallback")
+                    app.notifier.showIncomingCall(local)
+                } else if (ringing && conn == null) {
+                    app.journal.add("incoming Telecom connection still missing after 1 s; no forced call or duplicate")
+                }
+            }, 1000)
             true
         } catch (t: Throwable) { app.journal.add("incoming call not reported: ${t.message}"); false }
     }
@@ -353,9 +364,9 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
     override fun update(local: String, c: Call) { lastCall[local] = c; conns[local]?.show(c) ?: run { pending[local] = c } }
 
     override fun setActive(local: String) {
+        app.notifier.cancelIncoming(local)
         val c = conns[local] ?: run { pendingActive += local; return }
         if (c.state != Connection.STATE_ACTIVE) c.setActive()
-        app.notifier.cancelIncoming(local)
         refreshAudio()
     }
 
@@ -472,7 +483,10 @@ class TetherConnection(private val app: ClientApp, val local: String, val inPhon
         connectionCapabilities = CAPABILITY_MUTE or if (c.hold) CAPABILITY_HOLD or CAPABILITY_SUPPORT_HOLD else 0
     }
 
-    override fun onShowIncomingCallUi() { app.notifier.showIncomingCall(local) }
+    override fun onShowIncomingCallUi() {
+        app.journal.add("Telecom onShowIncomingCallUi managed=$inPhoneApp")
+        if (!inPhoneApp) app.notifier.showIncomingCall(local)
+    }
     override fun onAnswer() { if (!moving) answer() }
     override fun onAnswer(videoState: Int) { if (!moving) answer() }
 
@@ -528,8 +542,9 @@ open class TetherConnectionService : ConnectionService() {
         // A started call (answered on the Android phone, moved here) is live already: no ring.
         val started = request.extras?.getBoolean(TelecomBridge.EXTRA_STARTED) == true ||
             request.extras?.getBundle(TelecomManager.EXTRA_INCOMING_CALL_EXTRAS)?.getBoolean(TelecomBridge.EXTRA_STARTED) == true
-        if (!started) conn.setRinging() else conn.setActive()
         conn.setInitialized()
+        if (!started) conn.setRinging() else conn.setActive()
+        app.journal.add("Telecom incoming-created managed=$inPhoneApp started=$started state=${conn.state}")
         return app.telecom.attach(local, conn)
     }
 
@@ -539,7 +554,8 @@ open class TetherConnectionService : ConnectionService() {
         val local = request.extras?.getString(TelecomBridge.EXTRA_LOCAL)
             ?: request.extras?.getBundle(TelecomManager.EXTRA_INCOMING_CALL_EXTRAS)?.getString(TelecomBridge.EXTRA_LOCAL) ?: return
         if (app.telecom.moveFailed(local)) { app.journal.add("Telecom refused to move a call to the Phone app"); return }
-        app.journal.add("Telecom refused an incoming call"); app.calls.localFailed(local)
+        app.notifier.cancelIncoming(local)
+        app.journal.add("Telecom refused an incoming call managed=$inPhoneApp"); app.calls.localFailed(local)
     }
 
     override fun onCreateOutgoingConnection(account: PhoneAccountHandle?, request: ConnectionRequest): Connection {

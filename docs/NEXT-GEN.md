@@ -12,3 +12,6 @@ Base: upstream v1.3.8, e0a79c1d222fd45b3e3e0d306cc7b4b80487f3e6. Legacy branches
 
 ## Acceptance
 CI tests must pass before installation; on-device audio and connection verification are separate gates. Never auto-redial or route a call to a different SIM without the user's choice.
+
+## Next-gen.2 incoming UI experiment
+Client-only behavior change: initialize incoming connection before setting ringing/active, log callbacks, and after 1 s post one fallback CallStyle alert only if the self-managed Telecom connection is confirmed ringing and the normal UI callback did not post it. Respect Telecom refusal; do not force a second call or start audio without a connection. Add notification permissions and channel diagnostics. Test foreground, background and locked screen; verify answer/decline and cleanup. Host audio profile unchanged.
