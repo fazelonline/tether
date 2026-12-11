@@ -15,3 +15,6 @@ CI tests must pass before installation; on-device audio and connection verificat
 
 ## Next-gen.2 incoming UI experiment
 Client-only behavior change: initialize incoming connection before setting ringing/active, log callbacks, and after 1 s post one fallback CallStyle alert only if the self-managed Telecom connection is confirmed ringing and the normal UI callback did not post it. Respect Telecom refusal; do not force a second call or start audio without a connection. Add notification permissions and channel diagnostics. Test foreground, background and locked screen; verify answer/decline and cleanup. Host audio profile unchanged.
+
+## Next-gen.3 PLP110 notification experiment
+Post the deduplicated self-managed incoming alert on successful addNewIncomingCall submission, not after the Telecom UI callback. If the Tether app is visibly in front, also open its exact incoming call screen. In background use normal Android notification policy, no overlay or forced start. A refusal cancels the alert; answer taps before a connection exists wait once (800 ms) for the same ringing connection, never create a second call or bypass Telecom rejection. Host and audio behavior unchanged. This improves alert delivery opportunities, not a guarantee of working answer or lock-screen behavior on ColorOS.

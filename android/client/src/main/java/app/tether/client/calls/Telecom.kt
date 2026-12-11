@@ -25,6 +25,7 @@ import app.tether.client.model.Call
 import app.tether.client.model.Problem
 import app.tether.client.model.UssdCodes
 import app.tether.client.ui.callSim
+import app.tether.client.ui.CallActivity
 import java.util.UUID
 
 /**
@@ -182,6 +183,24 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
 
     fun connection(local: String) = conns[local]
 
+    /** UI answer taps can precede Telecom's asynchronous Connection creation. Wait briefly for that
+     * exact call, not a different one; never auto-answer after a refusal or a stale notification. */
+    fun answerFromUi(local: String) {
+        if (!app.calls.calls.any { it.local == local && it.incoming && it.state == "ringing" }) return
+        val current = conns[local]
+        if (current != null) {
+            if (current.state == Connection.STATE_RINGING) current.onAnswer()
+            return
+        }
+        app.journal.add("incoming answer tapped before Telecom connection; waiting once")
+        main.postDelayed({
+            if (!app.calls.calls.any { it.local == local && it.incoming && it.state == "ringing" }) return@postDelayed
+            val conn = conns[local]
+            if (conn != null && conn.state == Connection.STATE_RINGING) conn.onAnswer()
+            else app.journal.add("incoming answer not sent: no ringing Telecom connection")
+        }, 800)
+    }
+
     /** Calls being handed from this app's own screen to the Phone app (see [moveToPhoneApp]). */
     private val moving = HashSet<String>()
 
@@ -300,6 +319,21 @@ class TelecomBridge(private val app: ClientApp) : CallSink {
         return try {
             tm.addNewIncomingCall(account, extras)
             app.journal.add("incoming call: this app's call screen (${whyNotPhoneApp()})")
+            // ColorOS can omit the incoming UI callback even when the report request succeeded.
+            // Show our own alert from the remote ringing event, without waiting for Connection creation.
+            // Only for the tested Oppo model and only in the self-managed branch; a later refusal cancels it.
+            if (!started && android.os.Build.MODEL.equals("PLP110", ignoreCase = true) &&
+                android.os.Build.MANUFACTURER.equals("OPPO", ignoreCase = true)) {
+                app.journal.add("PLP110 incoming: posting alert without waiting for Telecom UI")
+                app.notifier.showIncomingCall(local)
+                // Start an activity directly only when the app is already visible. In the background,
+                // leave presentation to Android's notification/full-screen intent policy.
+                if (app.appVisible) runCatching {
+                    app.startActivity(android.content.Intent(app, CallActivity::class.java)
+                        .putExtra(CallActivity.EXTRA_LOCAL, local)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                }.onFailure { app.journal.add("incoming foreground UI failed: ${it.javaClass.simpleName}") }
+            }
             if (!started) main.postDelayed({
                 val ringing = app.calls.calls.any { it.local == local && it.incoming && it.state == "ringing" }
                 val conn = conns[local]

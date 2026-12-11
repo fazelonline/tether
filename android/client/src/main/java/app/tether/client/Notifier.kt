@@ -146,6 +146,8 @@ class Notifier(private val app: ClientApp) {
         runCatching { nm.notify(TAG_CALL, local.hashCode(), n) }.onSuccess {
             incomingAlerts.add(local)
             app.journal.add("incoming notification posted silent=$silent channel=${if (silent) CH_ONGOING else CH_CALLS}")
+            // A successful notify() is not proof the system displayed the alert.
+            app.journal.add("incoming notification settings: enabled=${nm.areNotificationsEnabled()} importance=${nm.getNotificationChannel(CH_CALLS)?.importance} fullScreen=${if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true}")
         }.onFailure { app.journal.add("incoming notification failed: ${it.javaClass.simpleName}") }
     }
 

@@ -62,7 +62,7 @@ class CallActivity : Activity() {
 
     private fun handle(i: android.content.Intent) {
         i.getStringExtra(EXTRA_LOCAL)?.let { local = it }
-        if (i.getBooleanExtra(EXTRA_ANSWER, false)) local?.let { l -> app.telecom.connection(l)?.onAnswer() }
+        if (i.getBooleanExtra(EXTRA_ANSWER, false)) local?.let { l -> app.telecom.answerFromUi(l) }
         render()
     }
 
@@ -125,7 +125,7 @@ class CallActivity : Activity() {
             root.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
             root.addView(actionRow(
                 roundAction(R.drawable.ic_call_end, getString(R.string.decline), R.color.bad, sizeDp = 72) { conn?.onReject() ?: app.calls.performEnd(c.local) },
-                roundAction(R.drawable.ic_call, getString(R.string.answer), R.color.ok, sizeDp = 72) { conn?.onAnswer() },
+                roundAction(R.drawable.ic_call, getString(R.string.answer), R.color.ok, sizeDp = 72) { app.telecom.answerFromUi(c.local) },
             ))
             updateProximity(null)
             return
