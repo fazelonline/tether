@@ -22,6 +22,7 @@ class SettingsActivity : Screen() {
         topBar(getString(R.string.ui_settings), true)
         microphone()
         uplinkMethod()
+        if (CallAudio.isNothingA142) a142AudioProfile()
         callAudioFix()
 
         val calls = card()
@@ -53,6 +54,22 @@ class SettingsActivity : Screen() {
         }
 
         githubFooter()
+    }
+
+    private fun a142AudioProfile() {
+        val c = card()
+        header(c, "Nothing A142 · Validated audio profile")
+        c.addView(muted("Applies to the next bridged call only. Uses voice_downlink + policy_mix, waits for an active call, and keeps the host microphone and audio route unchanged. Overrides the generic microphone and uplink settings while enabled. Keep the two phones apart to reduce acoustic echo."))
+        val profile = app.prefs.getBoolean(Hub.PREF_A142_PROFILE, true)
+        val lower = app.prefs.getBoolean(Hub.PREF_A142_LOWER_VOLUME, false)
+        row(c, null, Tone.NEUTRAL, "Use A142 audio profile", "Turn off to compare stock upstream audio.",
+            end = toggle(profile, "Use A142 audio profile") { on ->
+                app.prefs.edit().putBoolean(Hub.PREF_A142_PROFILE, on).apply()
+            })
+        row(c, null, Tone.NEUTRAL, "Lower host call volume (experimental)", "Off by default. Lower normal call volume after capture opens; restore at call end.",
+            end = toggle(lower, "Lower host call volume") { on ->
+                app.prefs.edit().putBoolean(Hub.PREF_A142_LOWER_VOLUME, on).apply()
+            })
     }
 
     private fun uplinkMethod() {

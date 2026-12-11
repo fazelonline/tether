@@ -64,6 +64,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         /** The helper said the call-forwarding mode went on and has not yet said it is off again (survives app restarts). */
         const val PREF_CALL_FWD_MAYBE_ON = "call_fwd_maybe_on"
         const val PREF_SAVED_VOLUME = "call_volume_before_bridge"
+        const val PREF_A142_PROFILE = "nextgen_a142_profile"
+        const val PREF_A142_LOWER_VOLUME = "nextgen_a142_lower_volume"
         /** Debug flag (adb): validate send/dial/add without touching the radio or the provider. */
         @Volatile var dryRun = false
     }
@@ -1080,6 +1082,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         /** When this call's start INFO came (elapsed ms; 0: not yet), the method choice the start used, restarts so far. */
         @Volatile private var infoAt = 0L
         private var startChoice = "auto"
+        @Volatile private var a142Profile = false
+        @Volatile private var a142LowerVolume = false
         private var restarts = 0
         /** What the helper was last told: the bridged call is active (the uplink flows only then). */
         @Volatile private var sentActive = false
@@ -1434,11 +1438,15 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             // The test line is VoIP with no far end: its results say nothing about real calls, so they are not remembered.
             val test = onlyTestLine()
             startedTest = test
-            helper.start(rate, "auto", inject, app.prefs.getInt("inject_ms", 40), test, mic = mic.wire,
-                micMute = LocalMutes.wantMicMute(micSetting, mem), micCheck = LocalMutes.wantCheck(mem),
-                redirect = if (test) JSONObject() else MicPath.memoryJson(redirectMemory()),
-                muteMemory = if (test) null else mem?.wire, active = sentActive,
-                callFwd = if (test) null else CallForwardMemory.startField(callFwdAllowed, callFwdMemory()))
+            val profile = a142Profile && !test
+            helper.start(rate, if (profile) "voice_downlink" else "auto",
+                if (profile) "policy_mix" else inject, app.prefs.getInt("inject_ms", 40), test,
+                mic = if (profile) MicPath.Setting.OPEN.wire else mic.wire,
+                micMute = !profile && LocalMutes.wantMicMute(micSetting, mem), micCheck = !profile && LocalMutes.wantCheck(mem),
+                redirect = if (test || profile) JSONObject() else MicPath.memoryJson(redirectMemory()),
+                muteMemory = if (test || profile) null else mem?.wire, active = sentActive,
+                callFwd = if (test || profile) null else CallForwardMemory.startField(callFwdAllowed, callFwdMemory()),
+                keepLocalAudio = profile, waitForActive = profile)
         }
 
         /** Tells the helper when the bridged call becomes active (dialing → connected, hold → unhold) or stops being so. */
@@ -1608,8 +1616,11 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                     }
                 }
             }
+            a142Profile = CallAudio.isNothingA142 && !onlyTestLine() && app.prefs.getBoolean(PREF_A142_PROFILE, true)
+            a142LowerVolume = a142Profile && app.prefs.getBoolean(PREF_A142_LOWER_VOLUME, false)
+            if (a142Profile) LinkLog.add("Next-gen A142 profile: voice_downlink, policy_mix, wait active, host mic open, lowerVolume=$a142LowerVolume")
             quietLocalEarpiece(true) // before the helper starts, so the saved level is the user's
-            startHelper(k.rate, uplinkPreference.preferred.wire)
+            startHelper(k.rate, if (a142Profile) "policy_mix" else uplinkPreference.preferred.wire)
             c.sendUrgent(startMessage(k))
             muteLocalMic(true)
             LinkService.running?.peripheral?.tune(c.transport.address, high = true)
@@ -1709,7 +1720,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
          * is separate (it silences the injected uplink).
          */
         private fun muteLocalMic(on: Boolean) {
-            val want = on && telecomWanted
+            val want = on && telecomWanted && !a142Profile
             if (want && !CallRegistry.isMuted()) {
                 if (CallRegistry.mute(true)) { telecomMutedByUs = true; Log.i(TAG, "Android phone mic muted through Telecom for bridged call") }
             } else if (!want && telecomMutedByUs) {
@@ -1724,6 +1735,13 @@ class Hub(private val app: TetherApp) : ConnectionListener {
          * level set at the call's start did not always hold. The far end heard itself through the open microphone.
          */
         private fun quietLocalEarpiece(on: Boolean) {
+            // Profile keeps the validated host route intact. Lowering regular voice-call volume is
+            // a separate opt-in test after active capture; the normal restoration still applies.
+            if (on && a142Profile) {
+                if (!a142LowerVolume || !CallRegistry.hasActiveCall()) return
+                val capture = helper.lastInfo?.optString("capture")
+                if (capture.isNullOrEmpty() || capture == "null" || capture == "none") return
+            }
             try {
                 val s = android.media.AudioManager.STREAM_VOICE_CALL
                 if (on) {

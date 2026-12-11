@@ -1,0 +1,41 @@
+name: Next-gen Android baseline
+on:
+  push:
+    branches: [next-gen]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: next-gen-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TETHER_MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+      - name: Android unit tests and APKs
+        working-directory: android
+        run: ./gradlew --console=plain :helper:testDebugUnitTest :app:testDebugUnitTest :client:testDebugUnitTest :app:assembleRelease :client:assembleRelease
+      - name: Stage APKs
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/Tether-Host-NextGen.apk
+          cp android/client/build/outputs/apk/release/client-release.apk dist/Tether-Client-NextGen.apk
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tether-nextgen-android
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
