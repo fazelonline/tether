@@ -54,15 +54,39 @@ public final class A142AudioProbe {
     if(stat(l,"myLooper",NONE)==null)stat(l,"prepareMainLooper",NONE);
     Object thread=stat(Class.forName("android.app.ActivityThread"),"systemMain",NONE);
     Object sys=invoke(thread,"getSystemContext",NONE);
-    Object ctx=invoke(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
-    Object ai=invoke(ctx,"getApplicationInfo",NONE);
-    if(ai.getClass().getField("uid").getInt(ai)!=uid ||
-       !"com.android.shell".equals(invoke(ctx,"getOpPackageName",NONE)))
-      throw new IllegalStateException("Shell context identity not verified.");
-    am=invoke(ctx,"getSystemService",new Class<?>[]{String.class},"audio");
+    Object shell=invoke(sys,"createPackageContext",new Class<?>[]{String.class,int.class},"com.android.shell",0);
+    Object ai=invoke(shell,"getApplicationInfo",NONE);
+    int packageUid=ai.getClass().getField("uid").getInt(ai);
+    if(packageUid!=uid)throw new IllegalStateException("Shell package UID mismatch: "+packageUid);
+    Object ctx=shell;
+    if(!"com.android.shell".equals(invoke(shell,"getOpPackageName",NONE))){
+      Class<?> impl=Class.forName("android.app.ContextImpl");
+      Field f=impl.getDeclaredField("mPackageInfo");
+      f.setAccessible(true);
+      Object loaded=f.get(shell);
+      Method create;
+      try{
+        create=impl.getDeclaredMethod("createAppContext",Class.forName("android.app.ActivityThread"),Class.forName("android.app.LoadedApk"),String.class);
+        create.setAccessible(true);
+        ctx=create.invoke(null,thread,loaded,"com.android.shell");
+      }catch(NoSuchMethodException e){
+        create=impl.getDeclaredMethod("createAppContext",Class.forName("android.app.ActivityThread"),Class.forName("android.app.LoadedApk"));
+        create.setAccessible(true);
+        ctx=create.invoke(null,thread,loaded);
+      }
+    }
+    Object attribution=invoke(ctx,"getAttributionSource",NONE);
+    System.out.println("attribution uid="+invoke(attribution,"getUid",NONE)+" package="+invoke(attribution,"getPackageName",NONE));
+    if(!"com.android.shell".equals(invoke(ctx,"getOpPackageName",NONE)) ||
+       !"com.android.shell".equals(invoke(attribution,"getPackageName",NONE)) ||
+       !Integer.valueOf(uid).equals(invoke(attribution,"getUid",NONE)))
+      throw new IllegalStateException("Shell context attribution mismatch; no audio changes made.");
+    Constructor<?> ctor=Class.forName("android.media.AudioManager").getDeclaredConstructor(Class.forName("android.content.Context"));
+    ctor.setAccessible(true);
+    am=ctor.newInstance(ctx);
     if(am==null)throw new IllegalStateException("Audio manager unavailable.");
     audio=Class.forName("android.media.AudioSystem");
-    System.out.println("A142 Audio Probe 0.1 | uid="+uid+" | mode="+mode());
+    System.out.println("A142 Audio Probe 0.2 | uid="+uid+" | mode="+mode());
   }
   static void save()throws Exception{
     if(JOURNAL.exists())throw new IllegalStateException("Pending restoration; run recover first.");
