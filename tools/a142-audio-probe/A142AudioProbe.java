@@ -5,9 +5,13 @@ import java.util.*;
 
 /** A142 only, shell only, bounded single-key experiments; no recording, calls, root or persistent settings. */
 public final class A142AudioProbe {
-  static final String[] KEYS={"Set_BGS_UL_Mute","Set_BGS_DL_Mute","Set_SpeechCall_UL_Mute","Set_SpeechCall_DL_Mute"};
-  static final String[] NAMES={"bgs-ul","bgs-dl","speech-ul","speech-dl"};
-  static final String[] TARGETS={"0","1","1","1"};
+  static final String DYNAMIC_KEY="Set_SpeechCall_Dynamic_DL_Mute";
+  static final String DYNAMIC_PROPERTY="vendor.audiohal.recovery.dynamic_dl_mute_on";
+  static final String EXPECTED_BUILD="Nothing/Pacman/Pacman:16/BP2A.250605.031.A3/2604142141:user/release-keys";
+  static final String EXPECTED_VENDOR="Nothing/Pacman/Pacman:13/TP1A.220624.014/2604142141:user/release-keys";
+  static final String[] KEYS={"Set_BGS_UL_Mute","Set_BGS_DL_Mute","Set_SpeechCall_UL_Mute","Set_SpeechCall_DL_Mute",DYNAMIC_KEY};
+  static final String[] NAMES={"bgs-ul","bgs-dl","speech-ul","speech-dl","dynamic-dl"};
+  static final String[] TARGETS={"0","1","1","1","1"};
   static final Class<?>[] NONE=new Class<?>[0];
   static final File DIR=new File("/data/local/tmp");
   static final File JOURNAL=new File(DIR,"a142-audio-probe.pending");
@@ -34,7 +38,20 @@ public final class A142AudioProbe {
     }
     return result;
   }
+  static String property(String name)throws Exception{
+    return (String)stat(Class.forName("android.os.SystemProperties"),"get",new Class<?>[]{String.class},name);
+  }
+  static String bit(String raw){return "0".equals(raw)||"1".equals(raw)?raw:null;}
+  static void checkDynamicBuild()throws Exception{
+    if(!EXPECTED_BUILD.equals(property("ro.build.fingerprint"))||
+       !EXPECTED_VENDOR.equals(property("ro.vendor.build.fingerprint")))
+      throw new IllegalStateException("Dynamic DL experiment is restricted to the analyzed firmware 2604142141.");
+  }
+  // The exact firmware's HAL maps this recovery name to a mixer control,
+  // falling back to a system property when that control is absent.
+  // A property transition is evidence of the fallback, not proof of audible isolation.
   static String read(String k)throws Exception{
+    if(DYNAMIC_KEY.equals(k))return bit(property(DYNAMIC_PROPERTY));
     String raw=(String)stat(audio,"getParameters",new Class<?>[]{String.class},k);
     return parse(raw,k);
   }
@@ -86,7 +103,7 @@ public final class A142AudioProbe {
     am=ctor.newInstance(ctx);
     if(am==null)throw new IllegalStateException("Audio manager unavailable.");
     audio=Class.forName("android.media.AudioSystem");
-    System.out.println("A142 Audio Probe 0.2 | uid="+uid+" | mode="+mode());
+    System.out.println("A142 Audio Probe 0.3 | uid="+uid+" | mode="+mode());
   }
   static void save()throws Exception{
     if(JOURNAL.exists())throw new IllegalStateException("Pending restoration; run recover first.");
@@ -98,13 +115,17 @@ public final class A142AudioProbe {
   static synchronized boolean restore(){
     if(!armed)return true;
     try{
-      String now=read(key);
-      if(!baseline.equals(now)){
+      // Always send the baseline for dynamic DL, even if its property appears
+      // unchanged: an unsuccessful property read cannot exclude a HAL change.
+      if(DYNAMIC_KEY.equals(key))checkDynamicBuild();
+      String now=null;
+      if(!DYNAMIC_KEY.equals(key))now=read(key);
+      if(DYNAMIC_KEY.equals(key)||!baseline.equals(now)){
         int rc=write(key,baseline);
         if(rc!=0)throw new IllegalStateException("restore rc="+rc);
       }
       String after=read(key);
-      System.out.println("RESTORE "+key+"="+baseline+" readback="+after);
+      System.out.println("RESTORE "+key+"="+baseline+" "+(DYNAMIC_KEY.equals(key)?"recoveryProperty=":"readback=")+after);
       if(!baseline.equals(after))throw new IllegalStateException("restoration not verified");
       if(!JOURNAL.delete())throw new IllegalStateException("journal not removed");
       armed=false;
@@ -119,8 +140,10 @@ public final class A142AudioProbe {
       key=r.readLine(); baseline=r.readLine();target=r.readLine();
       int i=Arrays.asList(KEYS).indexOf(key);
       if(i<0||!("0".equals(baseline)||"1".equals(baseline))||
-         !TARGETS[i].equals(target)||baseline.equals(target)||r.readLine()!=null)
+         !TARGETS[i].equals(target)||baseline.equals(target)||r.readLine()!=null||
+         (DYNAMIC_KEY.equals(key)&&!"0".equals(baseline)))
         throw new IllegalStateException("Invalid journal; no writes.");
+      if(DYNAMIC_KEY.equals(key))checkDynamicBuild();
       armed=true;
     }
   }
@@ -130,18 +153,19 @@ public final class A142AudioProbe {
          !"1".equals(parse("foo=0;Set_BGS_UL_Mute=1;",KEYS[0]))||
          parse("0",KEYS[0])!=null||parse("",KEYS[0])!=null||
          parse("Set_BGS_UL_Mute=0;Set_BGS_UL_Mute=1",KEYS[0])!=null||
-         parse("Other=1",KEYS[0])!=null)throw new AssertionError("parser");
+         parse("Other=1",KEYS[0])!=null||!"0".equals(bit("0"))||!"1".equals(bit("1"))||bit("")!=null||bit(" 0")!=null||bit("true")!=null)throw new AssertionError("parser");
       System.out.println("Parser self-test passed");return 0;
     }
     String action=args.length==0?"status":args[0];
     if(!((action.equals("status")&&args.length<=1)||(action.equals("recover")&&args.length==2&&args[1].equals("RESTORE"))||
       (action.equals("test")&&args.length==3&&args[2].equals("TEST")&&Arrays.asList(NAMES).contains(args[1])))){
-      System.err.println("Usage: status | test bgs-ul|bgs-dl|speech-ul|speech-dl TEST | recover RESTORE");return 2;
+      System.err.println("Usage: status | test bgs-ul|bgs-dl|speech-ul|speech-dl|dynamic-dl TEST | recover RESTORE");return 2;
     }
     init();
     if(action.equals("status")){
       System.out.println("pendingRestore="+JOURNAL.exists());
-      for(String k:KEYS)try{System.out.println(k+"="+Optional.ofNullable(read(k)).orElse("UNKNOWN (no explicit readback)"));}
+      System.out.println("build="+property("ro.build.version.incremental"));
+      for(String k:KEYS)try{System.out.println(k+"="+Optional.ofNullable(read(k)).orElse("UNKNOWN (no explicit readback)")+(DYNAMIC_KEY.equals(k)?" [recovery property; not hardware readback]":""));}
         catch(Exception e){System.out.println(k+"=UNAVAILABLE ("+e.getClass().getSimpleName()+")");}
       System.out.println("Read-only status. No recording or audio changes.");return 0;
     }
@@ -154,7 +178,12 @@ public final class A142AudioProbe {
       }
       if(JOURNAL.exists())throw new IllegalStateException("Pending restoration; run recover first.");
       if(mode()!=2)throw new IllegalStateException("Requires an active cellular call in MODE_IN_CALL (2).");
-      int i=Arrays.asList(NAMES).indexOf(args[1]);key=KEYS[i];target=TARGETS[i];baseline=read(key);
+      int i=Arrays.asList(NAMES).indexOf(args[1]);key=KEYS[i];target=TARGETS[i];
+      if(DYNAMIC_KEY.equals(key))checkDynamicBuild();
+      baseline=read(key);
+      if(DYNAMIC_KEY.equals(key)&&!"0".equals(baseline)){
+        System.err.println("Dynamic DL test requires recovery property 0; no write.");return 3;
+      }
       if(baseline==null){System.err.println("No explicit baseline readback: refusing to write "+key);return 3;}
       if(baseline.equals(target)){System.out.println("Already at target; nothing changed.");return 0;}
       save();
@@ -165,12 +194,23 @@ public final class A142AudioProbe {
         System.out.println("TEST "+key+" "+baseline+" -> "+target+"; max 10 seconds. Observe both call directions.");
         int rc=write(key,target);
         String after=read(key);
-        System.out.println("write rc="+rc+" readback="+after);
-        if(rc==0&&target.equals(after)){
+        if(DYNAMIC_KEY.equals(key)){
+          // The audio service may forward the parameter asynchronously.
+          for(int attempt=0;rc==0&&!target.equals(after)&&attempt<4;attempt++){
+            Thread.sleep(100);
+            if(mode()!=2)break;
+            after=read(key);
+          }
+        }
+        System.out.println("write rc="+rc+" "+(DYNAMIC_KEY.equals(key)?"recoveryProperty=":"readback=")+after);
+        if(rc==0&&target.equals(after)&&mode()==2){
           ok=true;
           for(int n=1;n<=10;n++){
             Thread.sleep(1000);
             if(mode()!=2){System.out.println("Call mode changed; ending test.");break;}
+            if(DYNAMIC_KEY.equals(key)&&!target.equals(read(key))){
+              System.out.println("Recovery property changed externally; ending test.");ok=false;break;
+            }
             System.out.println("t="+n+"s");
           }
         }else System.err.println("Change not verified; restoring immediately.");
